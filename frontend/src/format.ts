@@ -1,4 +1,4 @@
-import type { Asset } from "./types";
+import type { Asset, Launch } from "./types";
 
 export function assetStateLabel(state: string): string {
   const labels: Record<string, string> = {
@@ -62,4 +62,18 @@ export function formatDate(value: string): string {
         day: "numeric",
         year: "numeric",
       }).format(date);
+}
+
+// An asset's tier is the tier of its newest validated LAUNCH; a reassessment in progress keeps
+// the previous tier until its own LAUNCH is validated.
+export function assetsWithTiers(assets: Asset[], launches: Launch[]): Asset[] {
+  return assets.map((asset) => {
+    const validated = launches
+      .filter(
+        (launch) =>
+          launch.assetId === asset.id && launch.state === "tier-validated",
+      )
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    return { ...asset, tierId: validated?.tierId };
+  });
 }

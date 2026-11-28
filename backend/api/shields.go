@@ -1,18 +1,26 @@
 package api
 
 import (
-	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/khaledhikmat/psap/model"
-	"github.com/khaledhikmat/psap/service/answers"
+	"github.com/khaledhikmat/psap/utils/answers"
 )
 
 func (c *Controller) listShields(ctx *gin.Context) {
-	result, err := c.DataSvc.RetrieveShields(ctx)
+	var (
+		result []model.Shield
+		err    error
+	)
+	if assetID := ctx.Query("assetId"); assetID != "" {
+		result, err = c.DataSvc.RetrieveShieldsByAssetID(ctx, assetID)
+	} else {
+		result, err = c.DataSvc.RetrieveShields(ctx)
+	}
 	if err != nil {
 		newError(ctx, http.StatusInternalServerError, err)
 		return
@@ -21,16 +29,15 @@ func (c *Controller) listShields(ctx *gin.Context) {
 }
 
 func (c *Controller) showShield(ctx *gin.Context) {
-	result, err := c.DataSvc.RetrieveShieldByID(ctx, ctx.Param("id"))
-	if err != nil {
-		writeDataError(ctx, err)
+	shield, ok := c.loadShield(ctx, ctx.Param("id"))
+	if !ok {
 		return
 	}
-	ctx.JSON(http.StatusOK, result)
+	ctx.JSON(http.StatusOK, shield)
 }
 
 func (c *Controller) listShieldAnswers(ctx *gin.Context) {
-	result, err := c.DataSvc.RetrieveUserAnswersByShieldID(ctx, ctx.Param("id"))
+	result, err := c.DataSvc.RetrieveAnswersByShieldID(ctx, ctx.Param("id"))
 	if err != nil {
 		newError(ctx, http.StatusInternalServerError, err)
 		return
@@ -39,16 +46,7 @@ func (c *Controller) listShieldAnswers(ctx *gin.Context) {
 }
 
 func (c *Controller) listShieldEvidences(ctx *gin.Context) {
-	result, err := c.DataSvc.RetrieveEvidencesByShieldID(ctx, ctx.Param("id"))
-	if err != nil {
-		newError(ctx, http.StatusInternalServerError, err)
-		return
-	}
-	ctx.JSON(http.StatusOK, result)
-}
-
-func (c *Controller) listShieldAnswerHistory(ctx *gin.Context) {
-	result, err := c.DataSvc.RetrieveUserAnswerHistoryByShieldID(ctx, ctx.Param("id"))
+	result, err := c.DataSvc.RetrieveShieldEvidencesByShieldID(ctx, ctx.Param("id"))
 	if err != nil {
 		newError(ctx, http.StatusInternalServerError, err)
 		return
@@ -58,6 +56,7 @@ func (c *Controller) listShieldAnswerHistory(ctx *gin.Context) {
 
 type initiateShieldRequest struct {
 	AssetID string `json:"assetId" binding:"required"`
+	Actor   string `json:"actor"`
 }
 
 func (c *Controller) initiateShield(ctx *gin.Context) {
@@ -66,24 +65,17 @@ func (c *Controller) initiateShield(ctx *gin.Context) {
 		newError(ctx, http.StatusBadRequest, err)
 		return
 	}
-	asset, err := c.DataSvc.RetrieveAssetByID(ctx, req.AssetID)
+	shield, err := c.initiateShieldForAsset(ctx, req.AssetID, actorOr(req.Actor, "shield-api"))
 	if err != nil {
 		writeDataError(ctx, err)
 		return
 	}
-	if asset.BusinessOwnerID == nil || asset.BusinessManagerID == nil {
-		newError(ctx, http.StatusBadRequest, errors.New("asset needs a business owner and manager before it can be shielded"))
-		return
-	}
-	if err := c.createShieldForAsset(ctx, asset); err != nil {
-		writeDataError(ctx, err)
-		return
-	}
-	ctx.JSON(http.StatusAccepted, gin.H{"message": "shield initiated"})
+	ctx.JSON(http.StatusCreated, shield)
 }
 
 type submitShieldAnswersRequest struct {
 	Answers []model.AnswerSubmission `json:"answers" binding:"required"`
+	Actor   string                   `json:"actor"`
 }
 
 func (c *Controller) submitShieldAnswers(ctx *gin.Context) {
@@ -99,17 +91,12 @@ func (c *Controller) submitShieldAnswers(ctx *gin.Context) {
 		newError(ctx, http.StatusBadRequest, err)
 		return
 	}
-	if err := c.validateAnswerSubmissions(ctx, model.ShieldQuestionCategory, req.Answers); err != nil {
+	if err := c.validateAnswerSubmissions(ctx, model.ShieldQuestionType, req.Answers); err != nil {
 		writeSubmissionError(ctx, err)
 		return
 	}
-	actor, err := c.shieldActor(ctx, shield.AssetID)
-	if err != nil {
-		writeDataError(ctx, err)
-		return
-	}
-	if err := c.DataSvc.SaveShieldAnswers(ctx, shield.ID, req.Answers, actor); err != nil {
-		newError(ctx, http.StatusInternalServerError, err)
+	if err := c.DataSvc.SaveShieldAnswers(ctx, shield.ID, req.Answers, actorOr(req.Actor, "shield-api")); err != nil {
+		writeSubmissionError(ctx, err)
 		return
 	}
 	ctx.JSON(http.StatusOK, gin.H{"message": "answers submitted"})
@@ -117,8 +104,11 @@ func (c *Controller) submitShieldAnswers(ctx *gin.Context) {
 
 type finalizeShieldAnswersRequest struct {
 	Answers []model.AnswerSubmission `json:"answers"`
+	Actor   string                   `json:"actor"`
 }
 
+// finalizeShieldAnswers requires all the shield's questions to be answered before the shield
+// moves on to its evidences.
 func (c *Controller) finalizeShieldAnswers(ctx *gin.Context) {
 	shield, ok := c.loadShield(ctx, ctx.Param("id"))
 	if !ok {
@@ -132,16 +122,16 @@ func (c *Controller) finalizeShieldAnswers(ctx *gin.Context) {
 		newError(ctx, http.StatusBadRequest, err)
 		return
 	}
-	if err := c.validateAnswerSubmissions(ctx, model.ShieldQuestionCategory, req.Answers); err != nil {
+	if err := c.validateAnswerSubmissions(ctx, model.ShieldQuestionType, req.Answers); err != nil {
 		writeSubmissionError(ctx, err)
 		return
 	}
-	questions, err := c.DataSvc.RetrieveQuestionsByCategoryType(ctx, model.ShieldQuestionCategory)
+	questions, err := c.DataSvc.RetrieveQuestionsByType(ctx, model.ShieldQuestionType)
 	if err != nil {
 		newError(ctx, http.StatusInternalServerError, err)
 		return
 	}
-	stored, err := c.DataSvc.RetrieveUserAnswersByShieldID(ctx, shield.ID)
+	stored, err := c.DataSvc.RetrieveAnswersByShieldID(ctx, shield.ID)
 	if err != nil {
 		newError(ctx, http.StatusInternalServerError, err)
 		return
@@ -150,13 +140,9 @@ func (c *Controller) finalizeShieldAnswers(ctx *gin.Context) {
 		writeSubmissionError(ctx, err)
 		return
 	}
-	actor, err := c.shieldActor(ctx, shield.AssetID)
-	if err != nil {
-		writeDataError(ctx, err)
-		return
-	}
+	actor := actorOr(req.Actor, "shield-api")
 	if err := c.DataSvc.SaveShieldAnswers(ctx, shield.ID, req.Answers, actor); err != nil {
-		newError(ctx, http.StatusInternalServerError, err)
+		writeSubmissionError(ctx, err)
 		return
 	}
 	shield.State = model.WaitingForEvidencesShieldState
@@ -170,6 +156,7 @@ func (c *Controller) finalizeShieldAnswers(ctx *gin.Context) {
 
 type submitShieldEvidencesRequest struct {
 	Evidences []model.EvidenceSubmission `json:"evidences" binding:"required"`
+	Actor     string                     `json:"actor"`
 }
 
 func (c *Controller) submitShieldEvidences(ctx *gin.Context) {
@@ -185,12 +172,7 @@ func (c *Controller) submitShieldEvidences(ctx *gin.Context) {
 		newError(ctx, http.StatusBadRequest, err)
 		return
 	}
-	actor, err := c.shieldActor(ctx, shield.AssetID)
-	if err != nil {
-		writeDataError(ctx, err)
-		return
-	}
-	if err := c.saveShieldEvidences(ctx, shield.ID, req.Evidences, actor); err != nil {
+	if err := c.DataSvc.SaveShieldEvidences(ctx, shield.ID, req.Evidences, actorOr(req.Actor, "shield-api")); err != nil {
 		writeSubmissionError(ctx, err)
 		return
 	}
@@ -199,8 +181,11 @@ func (c *Controller) submitShieldEvidences(ctx *gin.Context) {
 
 type finalizeShieldEvidencesRequest struct {
 	Evidences []model.EvidenceSubmission `json:"evidences"`
+	Actor     string                     `json:"actor"`
 }
 
+// finalizeShieldEvidences requires evidence for every question that asks for it, then scores
+// and completes the shield.
 func (c *Controller) finalizeShieldEvidences(ctx *gin.Context) {
 	shield, ok := c.loadShield(ctx, ctx.Param("id"))
 	if !ok {
@@ -214,17 +199,13 @@ func (c *Controller) finalizeShieldEvidences(ctx *gin.Context) {
 		newError(ctx, http.StatusBadRequest, err)
 		return
 	}
-	actor, err := c.shieldActor(ctx, shield.AssetID)
-	if err != nil {
-		writeDataError(ctx, err)
-		return
-	}
-	questions, err := c.DataSvc.RetrieveQuestionsByCategoryType(ctx, model.ShieldQuestionCategory)
+	actor := actorOr(req.Actor, "shield-api")
+	questions, err := c.DataSvc.RetrieveQuestionsByType(ctx, model.ShieldQuestionType)
 	if err != nil {
 		newError(ctx, http.StatusInternalServerError, err)
 		return
 	}
-	existing, err := c.DataSvc.RetrieveEvidencesByShieldID(ctx, shield.ID)
+	existing, err := c.DataSvc.RetrieveShieldEvidencesByShieldID(ctx, shield.ID)
 	if err != nil {
 		newError(ctx, http.StatusInternalServerError, err)
 		return
@@ -233,34 +214,21 @@ func (c *Controller) finalizeShieldEvidences(ctx *gin.Context) {
 		writeSubmissionError(ctx, err)
 		return
 	}
-	if err := c.saveShieldEvidences(ctx, shield.ID, req.Evidences, actor); err != nil {
+	if err := c.DataSvc.SaveShieldEvidences(ctx, shield.ID, req.Evidences, actor); err != nil {
 		writeSubmissionError(ctx, err)
 		return
 	}
-	evidences, err := c.DataSvc.RetrieveEvidencesByShieldID(ctx, shield.ID)
+	stored, err := c.DataSvc.RetrieveAnswersByShieldID(ctx, shield.ID)
 	if err != nil {
 		newError(ctx, http.StatusInternalServerError, err)
 		return
 	}
-	if err := validateRequiredEvidences(questions, evidences); err != nil {
-		writeSubmissionError(ctx, err)
-		return
-	}
-	userAnswers, err := c.DataSvc.RetrieveUserAnswersByShieldID(ctx, shield.ID)
-	if err != nil {
-		newError(ctx, http.StatusInternalServerError, err)
-		return
-	}
-	predefined, err := c.DataSvc.RetrievePredefinedAnswersByCategoryType(ctx, model.ShieldQuestionCategory)
-	if err != nil {
-		newError(ctx, http.StatusInternalServerError, err)
-		return
-	}
-	if err := c.DataSvc.CompleteShield(ctx, shield.ID, answers.Points(userAnswers, predefined), actor); err != nil {
+	score := int(math.Round(answers.Score(stored)))
+	if err := c.DataSvc.CompleteShield(ctx, shield.ID, score, actor); err != nil {
 		writeDataError(ctx, err)
 		return
 	}
-	ctx.JSON(http.StatusOK, gin.H{"message": "evidences finalized"})
+	ctx.JSON(http.StatusOK, gin.H{"message": "evidences finalized", "score": score})
 }
 
 func (c *Controller) loadShield(ctx *gin.Context, id string) (model.Shield, bool) {
@@ -280,28 +248,13 @@ func expectShieldState(ctx *gin.Context, shield model.Shield, want model.ShieldS
 	return false
 }
 
-func (c *Controller) shieldActor(ctx *gin.Context, assetID string) (string, error) {
-	asset, err := c.DataSvc.RetrieveAssetByID(ctx, assetID)
-	if err != nil {
-		return "", err
-	}
-	if asset.BusinessManagerID == nil {
-		return "shield-api", nil
-	}
-	return *asset.BusinessManagerID, nil
-}
-
-func (c *Controller) saveShieldEvidences(ctx *gin.Context, shieldID string, submissions []model.EvidenceSubmission, actor string) error {
-	return c.DataSvc.SaveShieldEvidences(ctx, shieldID, submissions, actor)
-}
-
 func validateAllQuestionsAnswered(questions []model.Question, stored []model.UserAnswerDetail, final []model.AnswerSubmission) error {
 	answered := make(map[string]bool, len(questions))
 	for _, userAnswer := range stored {
-		answered[userAnswer.QuestionID] = len(userAnswer.Selections) > 0
+		answered[userAnswer.QuestionID] = true
 	}
 	for _, submission := range final {
-		answered[submission.QuestionID] = len(submission.PredefinedAnswerIDs) > 0
+		answered[submission.QuestionID] = len(submission.AnswerIDs) > 0
 	}
 	missing := []string{}
 	for _, question := range questions {
@@ -315,10 +268,10 @@ func validateAllQuestionsAnswered(questions []model.Question, stored []model.Use
 	return nil
 }
 
-func validateRequiredEvidences(questions []model.Question, evidences []model.Evidence) error {
+func validateRequiredEvidences(questions []model.Question, evidences []model.ShieldEvidence) error {
 	provided := make(map[string]bool, len(evidences))
 	for _, evidence := range evidences {
-		provided[evidence.QuestionID] = evidence.Description != "" || evidence.URL != ""
+		provided[evidence.QuestionID] = (evidence.Desc != nil && *evidence.Desc != "") || (evidence.URL != nil && *evidence.URL != "")
 	}
 	missing := []string{}
 	for _, question := range questions {
@@ -332,19 +285,16 @@ func validateRequiredEvidences(questions []model.Question, evidences []model.Evi
 	return nil
 }
 
-func mergeEvidenceSubmissions(existing []model.Evidence, submissions []model.EvidenceSubmission) []model.Evidence {
-	merged := make(map[string]model.Evidence, len(existing)+len(submissions))
+func mergeEvidenceSubmissions(existing []model.ShieldEvidence, submissions []model.EvidenceSubmission) []model.ShieldEvidence {
+	merged := make(map[string]model.ShieldEvidence, len(existing)+len(submissions))
 	for _, evidence := range existing {
 		merged[evidence.QuestionID] = evidence
 	}
 	for _, submission := range submissions {
-		merged[submission.QuestionID] = model.Evidence{
-			QuestionID:  submission.QuestionID,
-			Description: submission.Description,
-			URL:         submission.URL,
-		}
+		desc, url := submission.Description, submission.URL
+		merged[submission.QuestionID] = model.ShieldEvidence{QuestionID: submission.QuestionID, Desc: &desc, URL: &url}
 	}
-	result := make([]model.Evidence, 0, len(merged))
+	result := make([]model.ShieldEvidence, 0, len(merged))
 	for _, evidence := range merged {
 		result = append(result, evidence)
 	}

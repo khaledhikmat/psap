@@ -3,17 +3,12 @@ package data
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/khaledhikmat/psap/model"
 )
 
-// Workers
-
-func (s *sqliteService) NewWorker(ctx context.Context, worker model.Worker) error {
-	return insertRow(ctx, s.db, workersTable, worker)
-}
+// Reference data (seeded, read-only)
 
 func (s *sqliteService) RetrieveWorkers(ctx context.Context) ([]model.Worker, error) {
 	return listRows[model.Worker](ctx, s.db, workersTable, "")
@@ -23,14 +18,28 @@ func (s *sqliteService) RetrieveWorkerByID(ctx context.Context, id string) (mode
 	return getRow[model.Worker](ctx, s.db, workersTable, "ID = ?", id)
 }
 
-func (s *sqliteService) UpdateWorker(ctx context.Context, worker model.Worker) error {
-	return updateRow(ctx, s.db, workersTable, worker)
+func (s *sqliteService) RetrieveTiers(ctx context.Context) ([]model.Tier, error) {
+	return listRows[model.Tier](ctx, s.db, tiersTable, "")
 }
 
-// Assets
+func (s *sqliteService) RetrieveTierByID(ctx context.Context, id string) (model.Tier, error) {
+	return getRow[model.Tier](ctx, s.db, tiersTable, "ID = ?", id)
+}
 
-func (s *sqliteService) NewAsset(ctx context.Context, asset model.Asset) error {
-	return insertRow(ctx, s.db, assetsTable, asset)
+func (s *sqliteService) RetrieveTierByPoints(ctx context.Context, points int) (model.Tier, error) {
+	return getRow[model.Tier](ctx, s.db, tiersTable, "FROM_POINT <= ? AND TO_POINT >= ?", points, points)
+}
+
+func (s *sqliteService) RetrieveBaselines(ctx context.Context) ([]model.Baseline, error) {
+	return listRows[model.Baseline](ctx, s.db, baselinesTable, "")
+}
+
+func (s *sqliteService) RetrieveBaselinesByTierID(ctx context.Context, tierID string) ([]model.Baseline, error) {
+	return listRows[model.Baseline](ctx, s.db, baselinesTable, "TIER_ID = ?", tierID)
+}
+
+func (s *sqliteService) RetrieveBaselineByID(ctx context.Context, id string) (model.Baseline, error) {
+	return getRow[model.Baseline](ctx, s.db, baselinesTable, "ID = ?", id)
 }
 
 func (s *sqliteService) RetrieveAssets(ctx context.Context) ([]model.Asset, error) {
@@ -41,204 +50,130 @@ func (s *sqliteService) RetrieveAssetByID(ctx context.Context, id string) (model
 	return getRow[model.Asset](ctx, s.db, assetsTable, "ASSET_ID = ?", id)
 }
 
-func (s *sqliteService) RetrieveAssetByName(ctx context.Context, name string) (model.Asset, error) {
-	return getRow[model.Asset](ctx, s.db, assetsTable, "ASSET_NAME = ?", name)
+// Assessments
+
+func (s *sqliteService) RetrieveAssessments(ctx context.Context) ([]model.Assessment, error) {
+	return listRows[model.Assessment](ctx, s.db, assessmentsTable, "")
 }
 
-func (s *sqliteService) UpdateAsset(ctx context.Context, asset model.Asset) error {
-	return updateRow(ctx, s.db, assetsTable, asset)
+func (s *sqliteService) RetrieveAssessmentsByAssetID(ctx context.Context, assetID string) ([]model.Assessment, error) {
+	return listRows[model.Assessment](ctx, s.db, assessmentsTable, "ASSET_ID = ?", assetID)
 }
 
-// Question categories
-
-func (s *sqliteService) NewQuestionCategory(ctx context.Context, category model.QuestionCategory) error {
-	return insertRow(ctx, s.db, questionCategoriesTable, category)
-}
-
-func (s *sqliteService) RetrieveQuestionCategories(ctx context.Context) ([]model.QuestionCategory, error) {
-	return listRows[model.QuestionCategory](ctx, s.db, questionCategoriesTable, "")
-}
-
-func (s *sqliteService) RetrieveQuestionCategoriesByType(ctx context.Context, categoryType model.QuestionCategoryType) ([]model.QuestionCategory, error) {
-	return listRows[model.QuestionCategory](ctx, s.db, questionCategoriesTable, "TYPE = ?", categoryType)
-}
-
-func (s *sqliteService) RetrieveQuestionCategoryByID(ctx context.Context, id string) (model.QuestionCategory, error) {
-	return getRow[model.QuestionCategory](ctx, s.db, questionCategoriesTable, "ID = ?", id)
-}
-
-func (s *sqliteService) UpdateQuestionCategory(ctx context.Context, category model.QuestionCategory) error {
-	return updateRow(ctx, s.db, questionCategoriesTable, category)
+func (s *sqliteService) RetrieveAssessmentByID(ctx context.Context, id string) (model.Assessment, error) {
+	return getRow[model.Assessment](ctx, s.db, assessmentsTable, "ID = ?", id)
 }
 
 // Questions
 
-func (s *sqliteService) NewQuestion(ctx context.Context, question model.Question) error {
-	return insertRow(ctx, s.db, questionsTable, question)
+// RetrieveQuestionsByType returns the questions of the given type in display order, each with
+// its predefined answers in display order.
+func (s *sqliteService) RetrieveQuestionsByType(ctx context.Context, questionType model.QuestionType) ([]model.Question, error) {
+	return retrieveQuestionsByType(ctx, s.db, questionType)
 }
 
-func (s *sqliteService) RetrieveQuestions(ctx context.Context) ([]model.Question, error) {
-	return listRows[model.Question](ctx, s.db, questionsTable, "")
-}
-
-func (s *sqliteService) RetrieveQuestionsByCategoryID(ctx context.Context, categoryID string) ([]model.Question, error) {
+func retrieveQuestionsByType(ctx context.Context, q dbtx, questionType model.QuestionType) ([]model.Question, error) {
 	questions := []model.Question{}
-	query := fmt.Sprintf("SELECT %s FROM %s WHERE CATEGORY_ID = ? ORDER BY DISPLAY_ORDER, ID", questionsTable.columnList(""), questionsTable.name)
-	err := s.db.SelectContext(ctx, &questions, query, categoryID)
-	return questions, err
+	query := fmt.Sprintf("SELECT %s FROM %s WHERE TYPE = ? ORDER BY DISPLAY_ORDER, ID",
+		questionsTable.columnList(""), questionsTable.name)
+	if err := q.SelectContext(ctx, &questions, query, questionType); err != nil {
+		return nil, err
+	}
+
+	predefined := []model.Answer{}
+	query = fmt.Sprintf("SELECT %s FROM %s a JOIN %s q ON q.ID = a.QUESTION_ID WHERE q.TYPE = ? ORDER BY a.DISPLAY_ORDER, a.ID",
+		answersTable.columnList("a."), answersTable.name, questionsTable.name)
+	if err := q.SelectContext(ctx, &predefined, query, questionType); err != nil {
+		return nil, err
+	}
+	byQuestion := make(map[string][]model.Answer, len(questions))
+	for _, a := range predefined {
+		byQuestion[a.QuestionID] = append(byQuestion[a.QuestionID], a)
+	}
+	for i := range questions {
+		questions[i].Answers = byQuestion[questions[i].ID]
+		if questions[i].Answers == nil {
+			questions[i].Answers = []model.Answer{}
+		}
+	}
+	return questions, nil
 }
 
-// RetrieveQuestionsByCategoryType returns questions in category order, then display order.
-func (s *sqliteService) RetrieveQuestionsByCategoryType(ctx context.Context, categoryType model.QuestionCategoryType) ([]model.Question, error) {
-	questions := []model.Question{}
-	query := fmt.Sprintf(
-		"SELECT %s FROM %s q JOIN %s c ON c.ID = q.CATEGORY_ID WHERE c.TYPE = ? ORDER BY c.CREATED_AT, c.ID, q.DISPLAY_ORDER, q.ID",
-		questionsTable.columnList("q."), questionsTable.name, questionCategoriesTable.name)
-	err := s.db.SelectContext(ctx, &questions, query, categoryType)
-	return questions, err
-}
-
-func (s *sqliteService) RetrieveQuestionByID(ctx context.Context, id string) (model.Question, error) {
-	return getRow[model.Question](ctx, s.db, questionsTable, "ID = ?", id)
-}
-
-func (s *sqliteService) UpdateQuestion(ctx context.Context, question model.Question) error {
-	return updateRow(ctx, s.db, questionsTable, question)
-}
-
-// Predefined answers
-
-func (s *sqliteService) NewPredefinedAnswer(ctx context.Context, answer model.PredefinedAnswer) error {
-	return insertRow(ctx, s.db, predefinedAnswersTable, answer)
-}
-
-func (s *sqliteService) RetrievePredefinedAnswers(ctx context.Context) ([]model.PredefinedAnswer, error) {
-	return listRows[model.PredefinedAnswer](ctx, s.db, predefinedAnswersTable, "")
-}
-
-func (s *sqliteService) RetrievePredefinedAnswersByQuestionID(ctx context.Context, questionID string) ([]model.PredefinedAnswer, error) {
-	answers := []model.PredefinedAnswer{}
-	query := fmt.Sprintf("SELECT %s FROM %s WHERE QUESTION_ID = ? ORDER BY DISPLAY_ORDER, ID",
-		predefinedAnswersTable.columnList(""), predefinedAnswersTable.name)
-	err := s.db.SelectContext(ctx, &answers, query, questionID)
-	return answers, err
-}
-
-func (s *sqliteService) RetrievePredefinedAnswersByCategoryType(ctx context.Context, categoryType model.QuestionCategoryType) ([]model.PredefinedAnswer, error) {
-	answers := []model.PredefinedAnswer{}
-	query := fmt.Sprintf(
-		"SELECT %s FROM %s p JOIN %s q ON q.ID = p.QUESTION_ID JOIN %s c ON c.ID = q.CATEGORY_ID WHERE c.TYPE = ? "+
-			"ORDER BY c.CREATED_AT, c.ID, q.DISPLAY_ORDER, q.ID, p.DISPLAY_ORDER, p.ID",
-		predefinedAnswersTable.columnList("p."), predefinedAnswersTable.name, questionsTable.name, questionCategoriesTable.name)
-	err := s.db.SelectContext(ctx, &answers, query, categoryType)
-	return answers, err
-}
-
-func (s *sqliteService) RetrievePredefinedAnswerByID(ctx context.Context, id string) (model.PredefinedAnswer, error) {
-	return getRow[model.PredefinedAnswer](ctx, s.db, predefinedAnswersTable, "ID = ?", id)
-}
-
-func (s *sqliteService) UpdatePredefinedAnswer(ctx context.Context, answer model.PredefinedAnswer) error {
-	return updateRow(ctx, s.db, predefinedAnswersTable, answer)
-}
-
-// User answers
+// Answers
 
 func (s *sqliteService) SaveLaunchAnswers(ctx context.Context, launchID string, submissions []model.AnswerSubmission, actor string) error {
-	return s.saveUserAnswers(ctx, "LAUNCH_ID", launchID, submissions, actor)
+	actor = actorOrDefault(actor, "data-service")
+	return saveAnswers(ctx, s, launchAnswersTable, "LAUNCH_ID", launchID, submissions, actor,
+		func(id, questionID, answerID string) model.LaunchAnswer {
+			return model.LaunchAnswer{
+				ID: id, QuestionID: questionID, LaunchID: launchID, AnswerID: answerID,
+				SubmittedBy: actor, CreatedBy: actor, UpdatedBy: actor,
+			}
+		})
 }
 
 func (s *sqliteService) SaveShieldAnswers(ctx context.Context, shieldID string, submissions []model.AnswerSubmission, actor string) error {
-	return s.saveUserAnswers(ctx, "SHIELD_ID", shieldID, submissions, actor)
+	actor = actorOrDefault(actor, "data-service")
+	return saveAnswers(ctx, s, shieldAnswersTable, "SHIELD_ID", shieldID, submissions, actor,
+		func(id, questionID, answerID string) model.ShieldAnswer {
+			return model.ShieldAnswer{
+				ID: id, QuestionID: questionID, ShieldID: shieldID, AnswerID: answerID,
+				SubmittedBy: actor, CreatedBy: actor, UpdatedBy: actor,
+			}
+		})
 }
 
-// saveUserAnswers applies the submissions to the launch or shield (scopeCol) identified by
-// scopeID. User answer and selection IDs derive from the scope and question, so repeating a
-// submission that already succeeded changes nothing.
-func (s *sqliteService) saveUserAnswers(ctx context.Context, scopeCol, scopeID string, submissions []model.AnswerSubmission, actor string) error {
+func (s *sqliteService) SaveThreatAnswers(ctx context.Context, threatID string, submissions []model.AnswerSubmission, actor string) error {
+	actor = actorOrDefault(actor, "data-service")
+	return saveAnswers(ctx, s, threatAnswersTable, "THREAT_ID", threatID, submissions, actor,
+		func(id, questionID, answerID string) model.ThreatAnswer {
+			return model.ThreatAnswer{
+				ID: id, QuestionID: questionID, ThreatID: threatID, AnswerID: answerID,
+				SubmittedBy: actor, CreatedBy: actor, UpdatedBy: actor,
+			}
+		})
+}
+
+// saveAnswers sets the selected answers of each submitted question of the launch, shield or
+// threat (scopeCol = scopeID) in a single transaction. Row IDs derive from the scope and the
+// answer, so repeating a submission that already succeeded changes nothing. Questions that
+// are not submitted are left unchanged.
+func saveAnswers[T any](ctx context.Context, s *sqliteService, t table, scopeCol, scopeID string,
+	submissions []model.AnswerSubmission, actor string, build func(id, questionID, answerID string) T) error {
+	if scopeID == "" {
+		return fmt.Errorf("%s: missing scope ID", t.name)
+	}
+	actor = actorOrDefault(actor, "data-service")
 	return s.withTx(ctx, func(tx *sqlx.Tx) error {
-		existing, err := listRows[model.UserAnswer](ctx, tx, userAnswersTable, scopeCol+" = ?", scopeID)
-		if err != nil {
-			return err
-		}
-		byQuestion := make(map[string]model.UserAnswer, len(existing))
-		for _, ua := range existing {
-			byQuestion[ua.QuestionID] = ua
-		}
-
 		for _, sub := range submissions {
-			ua, found := byQuestion[sub.QuestionID]
+			if len(sub.AnswerIDs) == 0 {
+				return fmt.Errorf("%w: question %s needs at least one selected answer", ErrInvalid, sub.QuestionID)
+			}
+			for _, answerID := range sub.AnswerIDs {
+				var n int
+				query := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE ID = ? AND QUESTION_ID = ?", answersTable.name)
+				if err := tx.GetContext(ctx, &n, query, answerID, sub.QuestionID); err != nil {
+					return err
+				}
+				if n == 0 {
+					return fmt.Errorf("%w: %q is not an answer of question %s", ErrInvalid, answerID, sub.QuestionID)
+				}
+			}
+
 			var previous []string
-			if found {
-				selections, err := listRows[model.UserAnswerSelection](ctx, tx, userSelectionsTable, "USER_ANSWER_ID = ?", ua.ID)
-				if err != nil {
-					return err
-				}
-				for _, sel := range selections {
-					previous = append(previous, sel.PredefinedAnswerID)
-				}
+			query := fmt.Sprintf("SELECT ANSWER_ID FROM %s WHERE %s = ? AND QUESTION_ID = ? ORDER BY ANSWER_ID", t.name, scopeCol)
+			if err := tx.SelectContext(ctx, &previous, query, scopeID, sub.QuestionID); err != nil {
+				return err
 			}
-			added, removed := diffIDs(previous, sub.PredefinedAnswerIDs)
-			if found && len(added) == 0 && len(removed) == 0 {
-				continue
-			}
-
-			if found {
-				ua.SubmittedBy = actor
-				ua.UpdatedBy = actor
-				if err := updateRow(ctx, tx, userAnswersTable, ua); err != nil {
-					return err
-				}
-			} else {
-				ua = model.UserAnswer{
-					ID:          scopeID + "-" + sub.QuestionID,
-					QuestionID:  sub.QuestionID,
-					SubmittedBy: actor,
-					CreatedBy:   actor,
-					UpdatedBy:   actor,
-				}
-				if scopeCol == "LAUNCH_ID" {
-					ua.LaunchID = &scopeID
-				} else {
-					ua.ShieldID = &scopeID
-				}
-				if err := insertRow(ctx, tx, userAnswersTable, ua); err != nil {
+			added, removed := diffIDs(previous, sub.AnswerIDs)
+			for _, answerID := range removed {
+				query := fmt.Sprintf("DELETE FROM %s WHERE %s = ? AND QUESTION_ID = ? AND ANSWER_ID = ?", t.name, scopeCol)
+				if _, err := tx.ExecContext(ctx, query, scopeID, sub.QuestionID, answerID); err != nil {
 					return err
 				}
 			}
-
-			for _, id := range removed {
-				if _, err := tx.ExecContext(ctx, "DELETE FROM "+userSelectionsTable.name+" WHERE USER_ANSWER_ID = ? AND PREDEFINED_ANSWER_ID = ?", ua.ID, id); err != nil {
-					return err
-				}
-			}
-			for _, id := range added {
-				sel := model.UserAnswerSelection{ID: ua.ID + "-" + id, UserAnswerID: ua.ID, PredefinedAnswerID: id, CreatedBy: actor}
-				if err := insertRow(ctx, tx, userSelectionsTable, sel); err != nil {
-					return err
-				}
-			}
-
-			// One history row per change: removed answers are paired with added ones, and a
-			// removal without a replacement records an empty new answer.
-			changedAt := time.Now().UTC()
-			for i := 0; i < max(len(added), len(removed)); i++ {
-				h := model.UserAnswerHistory{
-					ID:           fmt.Sprintf("%s-%s-%d", ua.ID, changedAt.Format("20060102150405.000000"), i),
-					UserAnswerID: ua.ID,
-					QuestionID:   ua.QuestionID,
-					LaunchID:     ua.LaunchID,
-					ShieldID:     ua.ShieldID,
-					ChangedBy:    actor,
-					ChangedAt:    changedAt.Format(time.RFC3339Nano),
-				}
-				if i < len(removed) {
-					h.PreviousPredefinedAnswerID = &removed[i]
-				}
-				if i < len(added) {
-					h.NewPredefinedAnswerID = added[i]
-				}
-				if err := insertRow(ctx, tx, userAnswerHistoryTable, h); err != nil {
+			for _, answerID := range added {
+				if err := insertRow(ctx, tx, t, build(scopeID+"-"+answerID, sub.QuestionID, answerID)); err != nil {
 					return err
 				}
 			}
@@ -268,73 +203,30 @@ func diffIDs(previous, next []string) (added, removed []string) {
 	return added, removed
 }
 
-func (s *sqliteService) RetrieveUserAnswersByLaunchID(ctx context.Context, launchID string) ([]model.UserAnswerDetail, error) {
-	return s.userAnswerDetails(ctx, "LAUNCH_ID", launchID)
+func (s *sqliteService) RetrieveAnswersByLaunchID(ctx context.Context, launchID string) ([]model.UserAnswerDetail, error) {
+	return answerDetails(ctx, s.db, launchAnswersTable, "LAUNCH_ID", launchID)
 }
 
-func (s *sqliteService) RetrieveUserAnswersByShieldID(ctx context.Context, shieldID string) ([]model.UserAnswerDetail, error) {
-	return s.userAnswerDetails(ctx, "SHIELD_ID", shieldID)
+func (s *sqliteService) RetrieveAnswersByShieldID(ctx context.Context, shieldID string) ([]model.UserAnswerDetail, error) {
+	return answerDetails(ctx, s.db, shieldAnswersTable, "SHIELD_ID", shieldID)
 }
 
-func (s *sqliteService) RetrieveUserAnswerByID(ctx context.Context, id string) (model.UserAnswerDetail, error) {
-	answers, err := s.userAnswerDetails(ctx, "ID", id)
-	if err != nil {
-		return model.UserAnswerDetail{}, err
-	}
-	if len(answers) == 0 {
-		return model.UserAnswerDetail{}, fmt.Errorf("%s %v: %w", userAnswersTable.name, []any{id}, ErrNotFound)
-	}
-	return answers[0], nil
+func (s *sqliteService) RetrieveAnswersByThreatID(ctx context.Context, threatID string) ([]model.UserAnswerDetail, error) {
+	return answerDetails(ctx, s.db, threatAnswersTable, "THREAT_ID", threatID)
 }
 
-// userAnswerDetails returns the user answers whose col equals val, each with its selections.
-func (s *sqliteService) userAnswerDetails(ctx context.Context, col, val string) ([]model.UserAnswerDetail, error) {
-	answers, err := listRows[model.UserAnswer](ctx, s.db, userAnswersTable, col+" = ?", val)
-	if err != nil {
-		return nil, err
-	}
-
-	selections := []model.UserAnswerSelection{}
-	query := fmt.Sprintf("SELECT %s FROM %s s JOIN %s a ON a.ID = s.USER_ANSWER_ID WHERE a.%s = ? ORDER BY s.CREATED_AT, s.ID",
-		userSelectionsTable.columnList("s."), userSelectionsTable.name, userAnswersTable.name, col)
-	if err := s.db.SelectContext(ctx, &selections, query, val); err != nil {
-		return nil, err
-	}
-	byAnswer := make(map[string][]model.UserAnswerSelection, len(answers))
-	for _, sel := range selections {
-		byAnswer[sel.UserAnswerID] = append(byAnswer[sel.UserAnswerID], sel)
-	}
-
-	details := make([]model.UserAnswerDetail, len(answers))
-	for i, ua := range answers {
-		details[i] = model.UserAnswerDetail{UserAnswer: ua, Selections: byAnswer[ua.ID]}
-		if details[i].Selections == nil {
-			details[i].Selections = []model.UserAnswerSelection{}
-		}
-	}
-	return details, nil
-}
-
-// User answer history
-
-func (s *sqliteService) RetrieveUserAnswerHistoryByUserAnswerID(ctx context.Context, userAnswerID string) ([]model.UserAnswerHistory, error) {
-	return s.userAnswerHistory(ctx, "USER_ANSWER_ID", userAnswerID)
-}
-
-func (s *sqliteService) RetrieveUserAnswerHistoryByLaunchID(ctx context.Context, launchID string) ([]model.UserAnswerHistory, error) {
-	return s.userAnswerHistory(ctx, "LAUNCH_ID", launchID)
-}
-
-func (s *sqliteService) RetrieveUserAnswerHistoryByShieldID(ctx context.Context, shieldID string) ([]model.UserAnswerHistory, error) {
-	return s.userAnswerHistory(ctx, "SHIELD_ID", shieldID)
-}
-
-func (s *sqliteService) userAnswerHistory(ctx context.Context, col, val string) ([]model.UserAnswerHistory, error) {
-	history := []model.UserAnswerHistory{}
-	query := fmt.Sprintf("SELECT %s FROM %s WHERE %s = ? ORDER BY CHANGED_AT DESC, ID DESC",
-		userAnswerHistoryTable.columnList(""), userAnswerHistoryTable.name, col)
-	err := s.db.SelectContext(ctx, &history, query, val)
-	return history, err
+// answerDetails returns the selected answers of the scope in question order, then answer
+// order, each with the text and weights of its predefined answer.
+func answerDetails(ctx context.Context, q dbtx, t table, scopeCol, scopeID string) ([]model.UserAnswerDetail, error) {
+	details := []model.UserAnswerDetail{}
+	query := fmt.Sprintf(`SELECT a.ID AS ID, a.QUESTION_ID AS QUESTION_ID, a.ANSWER_ID AS ANSWER_ID,
+		COALESCE(a.ANSWER_TEXT, ans.TEXT) AS ANSWER_TEXT, a.SUBMITTED_BY AS SUBMITTED_BY, a.UPDATED_AT AS UPDATED_AT,
+		ans.WEIGHT_VALUE AS ANSWER_WEIGHT, qs.WEIGHT_VALUE AS QUESTION_WEIGHT, qs.WEIGHT_TYPE AS QUESTION_WEIGHT_TYPE
+		FROM %s a JOIN %s ans ON ans.ID = a.ANSWER_ID JOIN %s qs ON qs.ID = a.QUESTION_ID
+		WHERE a.%s = ? ORDER BY qs.DISPLAY_ORDER, ans.DISPLAY_ORDER, a.ID`,
+		t.name, answersTable.name, questionsTable.name, scopeCol)
+	err := q.SelectContext(ctx, &details, query, scopeID)
+	return details, err
 }
 
 // Launches
@@ -353,10 +245,6 @@ func (s *sqliteService) RetrieveLaunchesByAssetID(ctx context.Context, assetID s
 
 func (s *sqliteService) RetrieveLaunchByID(ctx context.Context, id string) (model.Launch, error) {
 	return getRow[model.Launch](ctx, s.db, launchesTable, "ID = ?", id)
-}
-
-func (s *sqliteService) UpdateLaunch(ctx context.Context, launch model.Launch) error {
-	return updateRow(ctx, s.db, launchesTable, launch)
 }
 
 // Shields
@@ -383,60 +271,16 @@ func (s *sqliteService) UpdateShield(ctx context.Context, shield model.Shield) e
 
 // Evidences
 
-func (s *sqliteService) NewEvidences(ctx context.Context, evidences []model.Evidence) error {
-	return s.withTx(ctx, func(tx *sqlx.Tx) error {
-		for _, e := range evidences {
-			if err := insertRow(ctx, tx, evidencesTable, e); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+func (s *sqliteService) RetrieveLaunchEvidencesByLaunchID(ctx context.Context, launchID string) ([]model.LaunchEvidence, error) {
+	return listRows[model.LaunchEvidence](ctx, s.db, launchEvidencesTable, "LAUNCH_ID = ?", launchID)
 }
 
-func (s *sqliteService) RetrieveEvidencesByLaunchID(ctx context.Context, launchID string) ([]model.Evidence, error) {
-	return listRows[model.Evidence](ctx, s.db, evidencesTable, "LAUNCH_ID = ?", launchID)
+func (s *sqliteService) RetrieveShieldEvidencesByShieldID(ctx context.Context, shieldID string) ([]model.ShieldEvidence, error) {
+	return listRows[model.ShieldEvidence](ctx, s.db, shieldEvidencesTable, "SHIELD_ID = ?", shieldID)
 }
 
-func (s *sqliteService) RetrieveEvidencesByShieldID(ctx context.Context, shieldID string) ([]model.Evidence, error) {
-	return listRows[model.Evidence](ctx, s.db, evidencesTable, "SHIELD_ID = ?", shieldID)
-}
-
-func (s *sqliteService) RetrieveEvidenceByID(ctx context.Context, id string) (model.Evidence, error) {
-	return getRow[model.Evidence](ctx, s.db, evidencesTable, "ID = ?", id)
-}
-
-func (s *sqliteService) UpdateEvidences(ctx context.Context, evidences []model.Evidence) error {
-	return s.withTx(ctx, func(tx *sqlx.Tx) error {
-		for _, e := range evidences {
-			if err := updateRow(ctx, tx, evidencesTable, e); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// Baselines
-
-func (s *sqliteService) NewBaseline(ctx context.Context, baseline model.Baseline) error {
-	return insertRow(ctx, s.db, baselinesTable, baseline)
-}
-
-func (s *sqliteService) RetrieveBaselines(ctx context.Context) ([]model.Baseline, error) {
-	return listRows[model.Baseline](ctx, s.db, baselinesTable, "")
-}
-
-func (s *sqliteService) RetrieveBaselinesByAssetID(ctx context.Context, assetID string) ([]model.Baseline, error) {
-	return listRows[model.Baseline](ctx, s.db, baselinesTable, "ASSET_ID = ?", assetID)
-}
-
-func (s *sqliteService) RetrieveBaselineByID(ctx context.Context, id string) (model.Baseline, error) {
-	return getRow[model.Baseline](ctx, s.db, baselinesTable, "ID = ?", id)
-}
-
-func (s *sqliteService) UpdateBaseline(ctx context.Context, baseline model.Baseline) error {
-	return updateRow(ctx, s.db, baselinesTable, baseline)
+func (s *sqliteService) RetrieveThreatEvidencesByThreatID(ctx context.Context, threatID string) ([]model.ThreatEvidence, error) {
+	return listRows[model.ThreatEvidence](ctx, s.db, threatEvidencesTable, "THREAT_ID = ?", threatID)
 }
 
 // Action items
@@ -459,26 +303,4 @@ func (s *sqliteService) RetrieveActionItemByID(ctx context.Context, id string) (
 
 func (s *sqliteService) UpdateActionItem(ctx context.Context, actionItem model.ActionItem) error {
 	return updateRow(ctx, s.db, actionItemsTable, actionItem)
-}
-
-// Tiers
-
-func (s *sqliteService) NewTier(ctx context.Context, tier model.Tier) error {
-	return insertRow(ctx, s.db, tiersTable, tier)
-}
-
-func (s *sqliteService) RetrieveTiers(ctx context.Context) ([]model.Tier, error) {
-	return listRows[model.Tier](ctx, s.db, tiersTable, "")
-}
-
-func (s *sqliteService) RetrieveTierByID(ctx context.Context, id string) (model.Tier, error) {
-	return getRow[model.Tier](ctx, s.db, tiersTable, "ID = ?", id)
-}
-
-func (s *sqliteService) RetrieveTierByPoints(ctx context.Context, points int) (model.Tier, error) {
-	return getRow[model.Tier](ctx, s.db, tiersTable, "FROM_POINT <= ? AND ? <= TO_POINT", points, points)
-}
-
-func (s *sqliteService) UpdateTier(ctx context.Context, tier model.Tier) error {
-	return updateRow(ctx, s.db, tiersTable, tier)
 }

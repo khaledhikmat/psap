@@ -7,12 +7,20 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/khaledhikmat/psap/model"
-	"github.com/khaledhikmat/psap/service/answers"
 	"github.com/khaledhikmat/psap/service/data"
+	"github.com/khaledhikmat/psap/utils/answers"
 )
 
 func (c *Controller) listLaunches(ctx *gin.Context) {
-	result, err := c.DataSvc.RetrieveLaunches(ctx)
+	var (
+		result []model.Launch
+		err    error
+	)
+	if assetID := ctx.Query("assetId"); assetID != "" {
+		result, err = c.DataSvc.RetrieveLaunchesByAssetID(ctx, assetID)
+	} else {
+		result, err = c.DataSvc.RetrieveLaunches(ctx)
+	}
 	if err != nil {
 		newError(ctx, http.StatusInternalServerError, err)
 		return
@@ -21,29 +29,15 @@ func (c *Controller) listLaunches(ctx *gin.Context) {
 }
 
 func (c *Controller) showLaunch(ctx *gin.Context) {
-	result, err := c.DataSvc.RetrieveLaunchByID(ctx, ctx.Param("id"))
-	if err != nil {
-		if errors.Is(err, data.ErrNotFound) {
-			newError(ctx, http.StatusNotFound, err)
-			return
-		}
-		newError(ctx, http.StatusInternalServerError, err)
+	launch, ok := c.loadLaunch(ctx, ctx.Param("id"))
+	if !ok {
 		return
 	}
-	ctx.JSON(http.StatusOK, result)
+	ctx.JSON(http.StatusOK, launch)
 }
 
 func (c *Controller) listLaunchAnswers(ctx *gin.Context) {
-	result, err := c.DataSvc.RetrieveUserAnswersByLaunchID(ctx, ctx.Param("id"))
-	if err != nil {
-		newError(ctx, http.StatusInternalServerError, err)
-		return
-	}
-	ctx.JSON(http.StatusOK, result)
-}
-
-func (c *Controller) listLaunchAnswerHistory(ctx *gin.Context) {
-	result, err := c.DataSvc.RetrieveUserAnswerHistoryByLaunchID(ctx, ctx.Param("id"))
+	result, err := c.DataSvc.RetrieveAnswersByLaunchID(ctx, ctx.Param("id"))
 	if err != nil {
 		newError(ctx, http.StatusInternalServerError, err)
 		return
@@ -53,6 +47,7 @@ func (c *Controller) listLaunchAnswerHistory(ctx *gin.Context) {
 
 type initiateLaunchRequest struct {
 	AssetID string `json:"assetId" binding:"required"`
+	Actor   string `json:"actor"`
 }
 
 func (c *Controller) initiateLaunch(ctx *gin.Context) {
@@ -61,37 +56,40 @@ func (c *Controller) initiateLaunch(ctx *gin.Context) {
 		newError(ctx, http.StatusBadRequest, err)
 		return
 	}
-	asset, err := c.DataSvc.RetrieveAssetByID(ctx, req.AssetID)
-	if err != nil {
-		writeDataError(ctx, err)
-		return
-	}
-	if asset.BusinessOwnerID == nil || asset.BusinessManagerID == nil {
-		newError(ctx, http.StatusBadRequest, errors.New("asset needs a business owner and manager before it can be launched"))
-		return
-	}
 
 	launchID, err := newRecordID("launch-")
 	if err != nil {
 		newError(ctx, http.StatusInternalServerError, err)
 		return
 	}
+	assessmentID, err := newRecordID("assessment-")
+	if err != nil {
+		newError(ctx, http.StatusInternalServerError, err)
+		return
+	}
+	actor := actorOr(req.Actor, "launch-api")
 	launch := model.Launch{
-		ID:        launchID,
-		AssetID:   asset.ID,
-		State:     model.WaitingForAnswersLaunchState,
-		CreatedBy: "launch-api",
-		UpdatedBy: "launch-api",
+		ID:          launchID,
+		AssetID:     req.AssetID,
+		AssetmentID: assessmentID,
+		State:       model.WaitingForAnswersLaunchState,
+		CreatedBy:   actor,
+		UpdatedBy:   actor,
 	}
 	if err := c.DataSvc.InitiateLaunch(ctx, launch); err != nil {
 		writeDataError(ctx, err)
 		return
 	}
-	ctx.JSON(http.StatusAccepted, gin.H{"message": "launch initiated"})
+	created, ok := c.loadLaunch(ctx, launchID)
+	if !ok {
+		return
+	}
+	ctx.JSON(http.StatusCreated, created)
 }
 
 type submitLaunchAnswersRequest struct {
 	Answers []model.AnswerSubmission `json:"answers" binding:"required"`
+	Actor   string                   `json:"actor"`
 }
 
 func (c *Controller) submitLaunchAnswers(ctx *gin.Context) {
@@ -107,21 +105,12 @@ func (c *Controller) submitLaunchAnswers(ctx *gin.Context) {
 		newError(ctx, http.StatusBadRequest, err)
 		return
 	}
-	asset, err := c.DataSvc.RetrieveAssetByID(ctx, launch.AssetID)
-	if err != nil {
-		writeDataError(ctx, err)
-		return
-	}
-	if err := c.validateAnswerSubmissions(ctx, model.LaunchQuestionCategory, req.Answers); err != nil {
+	if err := c.validateAnswerSubmissions(ctx, model.LaunchQuestionType, req.Answers); err != nil {
 		writeSubmissionError(ctx, err)
 		return
 	}
-	actor := "launch-api"
-	if asset.BusinessOwnerID != nil {
-		actor = *asset.BusinessOwnerID
-	}
-	if err := c.DataSvc.SaveLaunchAnswers(ctx, launch.ID, req.Answers, actor); err != nil {
-		newError(ctx, http.StatusInternalServerError, err)
+	if err := c.DataSvc.SaveLaunchAnswers(ctx, launch.ID, req.Answers, actorOr(req.Actor, "launch-api")); err != nil {
+		writeSubmissionError(ctx, err)
 		return
 	}
 	ctx.JSON(http.StatusOK, gin.H{"message": "answers submitted"})
@@ -129,8 +118,11 @@ func (c *Controller) submitLaunchAnswers(ctx *gin.Context) {
 
 type finalizeLaunchAnswersRequest struct {
 	Answers []model.AnswerSubmission `json:"answers"`
+	Actor   string                   `json:"actor"`
 }
 
+// finalizeLaunchAnswers saves the last answers, calculates the tier and hands the launch to
+// the business manager. Questions left unanswered earn no points.
 func (c *Controller) finalizeLaunchAnswers(ctx *gin.Context) {
 	launch, ok := c.loadLaunch(ctx, ctx.Param("id"))
 	if !ok {
@@ -144,43 +136,38 @@ func (c *Controller) finalizeLaunchAnswers(ctx *gin.Context) {
 		newError(ctx, http.StatusBadRequest, err)
 		return
 	}
-	asset, err := c.DataSvc.RetrieveAssetByID(ctx, launch.AssetID)
-	if err != nil {
-		writeDataError(ctx, err)
-		return
-	}
-	if err := c.validateAnswerSubmissions(ctx, model.LaunchQuestionCategory, req.Answers); err != nil {
+	actor := actorOr(req.Actor, "launch-api")
+	if err := c.validateAnswerSubmissions(ctx, model.LaunchQuestionType, req.Answers); err != nil {
 		writeSubmissionError(ctx, err)
 		return
-	}
-	actor := "launch-api"
-	if asset.BusinessOwnerID != nil {
-		actor = *asset.BusinessOwnerID
 	}
 	if err := c.DataSvc.SaveLaunchAnswers(ctx, launch.ID, req.Answers, actor); err != nil {
-		newError(ctx, http.StatusInternalServerError, err)
+		writeSubmissionError(ctx, err)
 		return
 	}
-	tierID, err := c.calculateTier(ctx, launch.ID, model.LaunchQuestionCategory)
+	tierID, err := c.calculateTier(ctx, launch.ID)
 	if err != nil {
-		writeSubmissionError(ctx, err)
+		newError(ctx, http.StatusInternalServerError, err)
 		return
 	}
 	launch.TierID = &tierID
 	launch.State = model.WaitingForTierApprovalLaunchState
 	launch.Reminders, launch.Warnings, launch.Escalations = 0, 0, 0
-	launch.UpdatedBy = "launch-api"
+	launch.UpdatedBy = actor
 	if err := c.DataSvc.UpdateLaunch(ctx, launch); err != nil {
 		newError(ctx, http.StatusInternalServerError, err)
 		return
 	}
-	ctx.JSON(http.StatusOK, gin.H{"message": "answers finalized"})
+	ctx.JSON(http.StatusOK, gin.H{"message": "answers finalized", "tierId": tierID})
 }
 
 type reviseLaunchAnswersRequest struct {
 	Answers []model.AnswerSubmission `json:"answers" binding:"required"`
+	Actor   string                   `json:"actor"`
 }
 
+// reviseLaunchAnswers lets the reviewer correct the owner's answers while the launch waits
+// for tier approval. The tier is recalculated from the revised answers.
 func (c *Controller) reviseLaunchAnswers(ctx *gin.Context) {
 	launch, ok := c.loadLaunch(ctx, ctx.Param("id"))
 	if !ok {
@@ -194,30 +181,22 @@ func (c *Controller) reviseLaunchAnswers(ctx *gin.Context) {
 		newError(ctx, http.StatusBadRequest, err)
 		return
 	}
-	if err := c.validateAnswerSubmissions(ctx, model.LaunchQuestionCategory, req.Answers); err != nil {
+	if err := c.validateAnswerSubmissions(ctx, model.LaunchQuestionType, req.Answers); err != nil {
 		writeSubmissionError(ctx, err)
 		return
 	}
-	asset, err := c.DataSvc.RetrieveAssetByID(ctx, launch.AssetID)
-	if err != nil {
-		writeDataError(ctx, err)
+	actor := actorOr(req.Actor, "launch-api")
+	if err := c.DataSvc.SaveLaunchAnswers(ctx, launch.ID, req.Answers, actor); err != nil {
+		writeSubmissionError(ctx, err)
 		return
 	}
-	actor := "launch-api"
-	if asset.BusinessManagerID != nil {
-		actor = *asset.BusinessManagerID
-	}
-	if err := c.DataSvc.SaveLaunchAnswers(ctx, launch.ID, req.Answers, actor); err != nil {
+	tierID, err := c.calculateTier(ctx, launch.ID)
+	if err != nil {
 		newError(ctx, http.StatusInternalServerError, err)
 		return
 	}
-	tierID, err := c.calculateTier(ctx, launch.ID, model.LaunchQuestionCategory)
-	if err != nil {
-		writeSubmissionError(ctx, err)
-		return
-	}
 	launch.TierID = &tierID
-	launch.UpdatedBy = "launch-api"
+	launch.UpdatedBy = actor
 	if err := c.DataSvc.UpdateLaunch(ctx, launch); err != nil {
 		newError(ctx, http.StatusInternalServerError, err)
 		return
@@ -227,8 +206,11 @@ func (c *Controller) reviseLaunchAnswers(ctx *gin.Context) {
 
 type validateLaunchTierRequest struct {
 	TierID string `json:"tierId"`
+	Actor  string `json:"actor"`
 }
 
+// validateLaunchTier confirms the calculated tier (or the tier the assessor chose instead) and
+// starts the asset's SHIELD.
 func (c *Controller) validateLaunchTier(ctx *gin.Context) {
 	launch, ok := c.loadLaunch(ctx, ctx.Param("id"))
 	if !ok {
@@ -242,34 +224,27 @@ func (c *Controller) validateLaunchTier(ctx *gin.Context) {
 		newError(ctx, http.StatusBadRequest, err)
 		return
 	}
+	actor := actorOr(req.Actor, "launch-api")
 	if req.TierID != "" {
-		launch.TierID = &req.TierID
-	}
-	if launch.TierID == nil || *launch.TierID == "" {
-		newError(ctx, http.StatusConflict, errors.New("launch has no calculated tier to validate"))
-		return
-	}
-	if err := c.DataSvc.ValidateLaunchTier(ctx, launch.ID, req.TierID, "launch-api"); err != nil {
-		switch {
-		case errors.Is(err, data.ErrNotFound):
-			newError(ctx, http.StatusBadRequest, fmt.Errorf("unknown tier %q", req.TierID))
-		case errors.Is(err, data.ErrInvalidState):
-			newError(ctx, http.StatusConflict, err)
-		default:
+		if _, err := c.DataSvc.RetrieveTierByID(ctx, req.TierID); err != nil {
+			if errors.Is(err, data.ErrNotFound) {
+				newError(ctx, http.StatusBadRequest, fmt.Errorf("unknown tier %q", req.TierID))
+				return
+			}
 			newError(ctx, http.StatusInternalServerError, err)
+			return
 		}
+	}
+	if err := c.DataSvc.ValidateLaunchTier(ctx, launch.ID, req.TierID, actor); err != nil {
+		writeDataError(ctx, err)
 		return
 	}
-	asset, err := c.DataSvc.RetrieveAssetByID(ctx, launch.AssetID)
+	shield, err := c.initiateShieldForAsset(ctx, launch.AssetID, actor)
 	if err != nil {
-		newError(ctx, http.StatusInternalServerError, err)
-		return
-	}
-	if err := c.createShieldForAsset(ctx, asset); err != nil {
 		newError(ctx, http.StatusInternalServerError, fmt.Errorf("tier validated but shield initiation failed: %w", err))
 		return
 	}
-	ctx.JSON(http.StatusOK, gin.H{"message": "tier validated"})
+	ctx.JSON(http.StatusOK, gin.H{"message": "tier validated", "shieldId": shield.ID})
 }
 
 func (c *Controller) loadLaunch(ctx *gin.Context, id string) (model.Launch, bool) {
@@ -289,33 +264,23 @@ func expectLaunchState(ctx *gin.Context, launch model.Launch, want model.LaunchS
 	return false
 }
 
-func (c *Controller) validateAnswerSubmissions(ctx *gin.Context, category model.QuestionCategoryType, submissions []model.AnswerSubmission) error {
-	questions, err := c.DataSvc.RetrieveQuestionsByCategoryType(ctx, category)
+func (c *Controller) validateAnswerSubmissions(ctx *gin.Context, questionType model.QuestionType, submissions []model.AnswerSubmission) error {
+	questions, err := c.DataSvc.RetrieveQuestionsByType(ctx, questionType)
 	if err != nil {
 		return err
 	}
-	predefined, err := c.DataSvc.RetrievePredefinedAnswersByCategoryType(ctx, category)
-	if err != nil {
-		return err
-	}
-	return answers.Validate(questions, predefined, submissions)
+	return answers.Validate(questions, submissions)
 }
 
-func (c *Controller) calculateTier(ctx *gin.Context, launchID string, category model.QuestionCategoryType) (string, error) {
-	saved, err := c.DataSvc.RetrieveUserAnswersByLaunchID(ctx, launchID)
+// calculateTier maps the launch's saved answers to the tier whose points range holds the score.
+func (c *Controller) calculateTier(ctx *gin.Context, launchID string) (string, error) {
+	saved, err := c.DataSvc.RetrieveAnswersByLaunchID(ctx, launchID)
 	if err != nil {
 		return "", err
 	}
-	predefined, err := c.DataSvc.RetrievePredefinedAnswersByCategoryType(ctx, category)
+	tier, err := c.DataSvc.RetrieveTierByPoints(ctx, answers.Points(answers.Score(saved)))
 	if err != nil {
-		return "", err
-	}
-	tier, err := c.DataSvc.RetrieveTierByPoints(ctx, answers.Points(saved, predefined))
-	if err != nil {
-		if errors.Is(err, data.ErrNotFound) {
-			return "", fmt.Errorf("no tier covers calculated points: %w", err)
-		}
-		return "", err
+		return "", fmt.Errorf("no tier covers the calculated points: %w", err)
 	}
 	return tier.ID, nil
 }

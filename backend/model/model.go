@@ -110,6 +110,9 @@ type Question struct {
 	CreatedBy            string             `json:"createdBy" db:"CREATED_BY"`
 	UpdatedBy            string             `json:"updatedBy" db:"UPDATED_BY"`
 	UpdatedAt            string             `json:"updatedAt" db:"UPDATED_AT"`
+	// Answers are the question's predefined answers in display order. They are filled in when
+	// questions are retrieved and are not stored in the QUESTIONS table.
+	Answers []Answer `json:"answers" db:"-"`
 }
 
 type AnswerType string
@@ -144,6 +147,23 @@ type EvidenceSubmission struct {
 	QuestionID  string `json:"questionId"`
 	Description string `json:"description"`
 	URL         string `json:"url"`
+}
+
+// UserAnswerDetail is a read model, not a table: one row of LAUNCH_ANSWERS, SHIELD_ANSWERS or
+// THREAT_ANSWERS joined with its predefined answer (text, weight) and its question (weight).
+// A question that allows several answers has one detail per selected answer.
+type UserAnswerDetail struct {
+	ID          string `json:"id" db:"ID"`
+	QuestionID  string `json:"questionId" db:"QUESTION_ID"`
+	AnswerID    string `json:"answerId" db:"ANSWER_ID"`
+	AnswerText  string `json:"answerText" db:"ANSWER_TEXT"`
+	SubmittedBy string `json:"submittedBy" db:"SUBMITTED_BY"`
+	UpdatedAt   string `json:"updatedAt" db:"UPDATED_AT"`
+	// AnswerWeight and QuestionWeight are the stored weights of the answer and its question.
+	AnswerWeight   float64 `json:"answerWeight" db:"ANSWER_WEIGHT"`
+	QuestionWeight float64 `json:"questionWeight" db:"QUESTION_WEIGHT"`
+	// QuestionWeightType tells whether the answer counts toward the score (coefficient).
+	QuestionWeightType QuestionWeightType `json:"questionWeightType" db:"QUESTION_WEIGHT_TYPE"`
 }
 
 //******* Launch related models ********
@@ -342,7 +362,11 @@ type ActionItemTransaction struct {
 type AssessmentState string
 
 const (
-	PendingLaunchAssessmentState AssessmentState = "pending-launch"
+	PendingLaunchAssessmentState         AssessmentState = "pending-launch"
+	PendingTierValidationAssessmentState AssessmentState = "pending-tier-validation"
+	PendingShieldAssessmentState         AssessmentState = "pending-shield"
+	ShieldedAssessmentState              AssessmentState = "shielded"
+	CancelledAssessmentState             AssessmentState = "cancelled" // its launch was replaced before a tier was validated
 )
 
 type Assessment struct {

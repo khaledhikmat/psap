@@ -186,6 +186,13 @@ func ensureMetrics() {
 }
 
 func main() {
+	// os.Exit skips deferred calls, so all the work (and every defer) lives in run.
+	os.Exit(run())
+}
+
+// run starts the HTTP server and returns the process exit code: 0 when it finishes cleanly (or
+// is stopped by SIGINT/SIGTERM), 1 when startup fails or the server returns an error.
+func run() int {
 	ensureMetrics()
 
 	if !metricsInitialized {
@@ -219,7 +226,7 @@ func main() {
 			"setting up OpenTelemetry",
 			slog.Any("error", xerrors.New(err.Error())),
 		)
-		return
+		return 1
 	}
 	defer func() {
 		err := shutdown(rootCtx)

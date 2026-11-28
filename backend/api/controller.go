@@ -91,13 +91,27 @@ func NewController(dataSvc data.IService, eventStream chan<- interface{}) *Contr
 func (c *Controller) Routes(rootRouter *gin.RouterGroup) {
 	rootRouter.GET("/ping", c.ping)
 
+	// Reference data (read-only) and assessments (created by the launch and shield endpoints)
+	rootRouter.GET("/workers", c.listWorkers)
+	rootRouter.GET("/workers/:id", c.showWorker)
+	rootRouter.GET("/tiers", c.listTiers)
+	rootRouter.GET("/tiers/:id", c.showTier)
+	rootRouter.GET("/baselines", c.listBaselines)
+	rootRouter.GET("/baselines/:id", c.showBaseline)
+	rootRouter.GET("/assets", c.listAssets)
+	rootRouter.GET("/assets/:id", c.showAsset)
+	rootRouter.GET("/assessments", c.listAssessments)
+	rootRouter.GET("/assessments/:id", c.showAssessment)
+
+	// Questions (read-only, with their predefined answers)
+	rootRouter.GET("/questions", c.listQuestions)
+
 	// Launches
 	launchesRouter := rootRouter.Group("/launches")
 	{
 		launchesRouter.GET("", c.listLaunches)
 		launchesRouter.GET("/:id", c.showLaunch)
 		launchesRouter.GET("/:id/answers", c.listLaunchAnswers)
-		launchesRouter.GET("/:id/history", c.listLaunchAnswerHistory)
 		launchesRouter.POST("", c.initiateLaunch)
 		launchesRouter.POST("/:id/submit-answers", c.submitLaunchAnswers)
 		launchesRouter.POST("/:id/finalize-answers", c.finalizeLaunchAnswers)
@@ -112,7 +126,6 @@ func (c *Controller) Routes(rootRouter *gin.RouterGroup) {
 		shieldsRouter.GET("/:id", c.showShield)
 		shieldsRouter.GET("/:id/answers", c.listShieldAnswers)
 		shieldsRouter.GET("/:id/evidences", c.listShieldEvidences)
-		shieldsRouter.GET("/:id/history", c.listShieldAnswerHistory)
 		shieldsRouter.POST("", c.initiateShield)
 		shieldsRouter.POST("/:id/submit-answers", c.submitShieldAnswers)
 		shieldsRouter.POST("/:id/finalize-answers", c.finalizeShieldAnswers)

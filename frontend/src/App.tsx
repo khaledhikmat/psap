@@ -3,28 +3,25 @@ import {
   useEffect,
   useMemo,
   useState,
-  type FormEvent,
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { get, post } from "./api";
 import { AdminPortal } from "./AdminPortal";
 import {
   assetStateLabel,
+  assetsWithTiers,
   formatDate,
   launchStateLabel,
   locationLabel,
   shieldStateLabel,
 } from "./format";
 import type {
-  AnswerHistoryEntry,
+  AnswerRevision,
   Asset,
-  AssetRequest,
   Baseline,
   Evidence,
   Launch,
-  PredefinedAnswer,
   Question,
-  QuestionCategory,
   Tier,
   UserAnswerDetail,
   Worker,
@@ -65,21 +62,33 @@ function sameSelection(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((id) => b.includes(id));
 }
 
-function mergeLaunchStates(
-  refreshed: Launch[],
-  previous: Launch[],
-): Launch[] {
-  const previousById = new Map(previous.map((launch) => [launch.id, launch]));
-  return refreshed.map((launch) => {
-    const oldLaunch = previousById.get(launch.id);
-    if (
-      oldLaunch?.state === "answers-submitted" &&
-      launch.state === waitingForAnswers
-    ) {
-      return { ...launch, state: oldLaunch.state };
-    }
-    return launch;
-  });
+// Groups the selected answers of a saved questionnaire by question.
+function selectionsByQuestion(
+  details: UserAnswerDetail[],
+): Record<string, string[]> {
+  const selected: Record<string, string[]> = {};
+  for (const detail of details) {
+    selected[detail.questionId] ??= [];
+    selected[detail.questionId].push(detail.answerId);
+  }
+  return selected;
+}
+
+// The API keeps no answer history; an answer selected by someone other than the launch's
+// creator is a reviewer's revision.
+function revisionsOf(
+  details: UserAnswerDetail[],
+  launch: Launch,
+): AnswerRevision[] {
+  return details
+    .filter((detail) => detail.submittedBy !== launch.createdBy)
+    .map((detail) => ({
+      id: detail.id,
+      questionId: detail.questionId,
+      answerId: detail.answerId,
+      changedBy: detail.submittedBy,
+      changedAt: detail.updatedAt,
+    }));
 }
 
 function errorText(error: unknown): string {
@@ -117,18 +126,30 @@ function safeEvidenceHref(value: string): string | undefined {
 function App() {
   const navigate = useNavigate();
   const location = useLocation();
-  const [assets, setAssets] = useState<Asset[]>([]);
   const [launches, setLaunches] = useState<Launch[]>([]);
   const [shields, setShields] = useState<Shield[]>([]);
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [tiers, setTiers] = useState<Tier[]>([]);
+  const [assetRows, setAssetRows] = useState<Asset[]>([]);
+  const assets = useMemo(
+    () => assetsWithTiers(assetRows, launches),
+    [assetRows, launches],
+  );
   const [actorKey, setActorKey] = useState("");
   const [view, setView] = useState<View>("dashboard");
   const [notice, setNotice] = useState<Notice | null>(null);
   const [loadError, setLoadError] = useState("");
   const [isLoading, setIsLoading] = useState(true);
-  const [showRequestDialog, setShowRequestDialog] = useState(false);
-  const [selectedAsset, setSelectedAsset] = useState<Asset | null>(null);
+  const [selectedAssetBase, setSelectedAsset] = useState<Asset | null>(null);
+  // The open asset follows the refreshed asset list, so its state and tier stay current.
+  const selectedAsset = useMemo(
+    () =>
+      selectedAssetBase
+        ? (assets.find((asset) => asset.id === selectedAssetBase.id) ??
+          selectedAssetBase)
+        : null,
+    [assets, selectedAssetBase],
+  );
   const [assetSearch, setAssetSearch] = useState("");
   const [assetLaunches, setAssetLaunches] = useState<Launch[]>([]);
   const [assetShields, setAssetShields] = useState<Shield[]>([]);
@@ -144,15 +165,11 @@ function App() {
     "launch",
   );
   const [assessmentReadOnly, setAssessmentReadOnly] = useState(false);
-  const [answerHistory, setAnswerHistory] = useState<AnswerHistoryEntry[]>([]);
+  const [answerHistory, setAnswerHistory] = useState<AnswerRevision[]>([]);
   const [evidenceByQuestion, setEvidenceByQuestion] = useState<
     Record<string, Evidence[]>
   >({});
-  const [categories, setCategories] = useState<QuestionCategory[]>([]);
   const [questions, setQuestions] = useState<Question[]>([]);
-  const [predefinedAnswers, setPredefinedAnswers] = useState<
-    PredefinedAnswer[]
-  >([]);
   const [launchAnswers, setLaunchAnswers] = useState<
     Record<string, string[]>
   >({});
@@ -169,17 +186,16 @@ function App() {
     if (showLoading) setIsLoading(true);
     setLoadError("");
     try {
-      const [assetRows, launchRows, shieldRows, workerRows, tierRows] = await Promise.all([
-        get<Asset[]>("/assets"),
-        get<Launch[]>("/launches"),
-        get<Shield[]>("/shields"),
-        get<Worker[]>("/workers"),
-        get<Tier[]>("/tiers"),
-      ]);
-      setAssets(assetRows ?? emptyArray());
-      setLaunches((previous) =>
-        mergeLaunchStates(launchRows ?? emptyArray(), previous),
-      );
+      const [assetData, launchRows, shieldRows, workerRows, tierRows] =
+        await Promise.all([
+          get<Asset[]>("/assets"),
+          get<Launch[]>("/launches"),
+          get<Shield[]>("/shields"),
+          get<Worker[]>("/workers"),
+          get<Tier[]>("/tiers"),
+        ]);
+      setAssetRows(assetData ?? emptyArray());
+      setLaunches(launchRows ?? emptyArray());
       setShields(shieldRows ?? emptyArray());
       setWorkers(workerRows ?? emptyArray());
       setTiers(tierRows ?? emptyArray());
@@ -382,18 +398,6 @@ function App() {
         : [],
     [isBusinessOwner, visibleLaunches],
   );
-  const ownerOptions = useMemo(
-    () =>
-      workers.filter((worker) =>
-        assets.some((asset) => asset.businessOwner === worker.id),
-      ),
-    [assets, workers],
-  );
-  const managerOptions = useMemo(() => {
-    return workers.filter((worker) =>
-      assets.some((asset) => asset.businessManager === worker.id),
-    );
-  }, [assets, workers]);
   const owner = activeActor?.worker;
   const tierById = useMemo(
     () => new Map(tiers.map((tier) => [tier.id, tier])),
@@ -434,22 +438,23 @@ function App() {
     setDetailLoading(true);
     setNotice(null);
     try {
+      const query = `?assetId=${encodeURIComponent(asset.id)}`;
       const [history, shields, baselines] = await Promise.all([
-        get<Launch[]>(`/assets/${encodeURIComponent(asset.id)}/launches`),
-        get<Shield[]>(`/assets/${encodeURIComponent(asset.id)}/shields`),
-        get<Baseline[]>(`/assets/${encodeURIComponent(asset.id)}/baselines`),
+        get<Launch[]>(`/launches${query}`),
+        get<Shield[]>(`/shields${query}`),
+        asset.tierId
+          ? get<Baseline[]>(`/baselines?tierId=${encodeURIComponent(asset.tierId)}`)
+          : Promise.resolve<Baseline[]>([]),
       ]);
+      setAssetBaselines(baselines ?? []);
       setAssetLaunches(
-        mergeLaunchStates(history ?? [], launches).sort((a, b) =>
-          b.createdAt.localeCompare(a.createdAt),
-        ),
+        (history ?? []).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       );
       setAssetShields(
         (shields ?? []).sort((a, b) =>
           b.createdAt.localeCompare(a.createdAt),
         ),
       );
-      setAssetBaselines(baselines ?? []);
     } catch (error) {
       setNotice({ kind: "error", text: errorText(error) });
       setAssetLaunches([]);
@@ -467,42 +472,20 @@ function App() {
     setLaunchError("");
     setNotice(null);
     try {
-      const [categoryRows, questionRows, answerRows, savedRows, historyRows] =
-        await Promise.all([
-          get<QuestionCategory[]>("/question-categories?type=launch"),
-          get<Question[]>("/questions?categoryType=launch"),
-          get<PredefinedAnswer[]>("/predefined-answers?type=launch"),
-          get<UserAnswerDetail[]>(
-            `/launches/${encodeURIComponent(launch.id)}/answers`,
-          ),
-          get<AnswerHistoryEntry[]>(
-            `/launches/${encodeURIComponent(launch.id)}/history`,
-          ),
-        ]);
-      const orderedCategories = (categoryRows ?? []).sort((a, b) =>
-        a.createdAt.localeCompare(b.createdAt),
-      );
-      const orderedQuestions = (questionRows ?? []).sort(
-        (a, b) => a.displayOrder - b.displayOrder || a.id.localeCompare(b.id),
-      );
-      const orderedAnswers = (answerRows ?? []).sort(
-        (a, b) => a.displayOrder - b.displayOrder || a.id.localeCompare(b.id),
-      );
-      const initial: Record<string, string[]> = {};
-      for (const answer of savedRows ?? []) {
-        initial[answer.questionId] = answer.selections.map(
-          (selection) => selection.predefinedAnswerId,
-        );
-      }
+      const [questionRows, savedRows] = await Promise.all([
+        get<Question[]>("/questions?type=launch"),
+        get<UserAnswerDetail[]>(
+          `/launches/${encodeURIComponent(launch.id)}/answers`,
+        ),
+      ]);
+      const initial = selectionsByQuestion(savedRows ?? []);
       setActiveLaunch(launch);
-      setAnswerHistory(historyRows ?? []);
+      setAnswerHistory(revisionsOf(savedRows ?? [], launch));
       setTierOverride("");
       setAssessmentType("launch");
       setAssessmentReadOnly(readOnly);
       setEvidenceByQuestion({});
-      setCategories(orderedCategories);
-      setQuestions(orderedQuestions);
-      setPredefinedAnswers(orderedAnswers);
+      setQuestions(questionRows ?? []);
       setLaunchAnswers(initial);
       setSavedAnswers(initial);
       setCategoryIndex(0);
@@ -523,33 +506,14 @@ function App() {
     setLaunchError("");
     setNotice(null);
     try {
-      const [categoryRows, questionRows, answerRows, savedRows, evidenceRows] =
-        await Promise.all([
-          get<QuestionCategory[]>("/question-categories?type=shield"),
-          get<Question[]>("/questions?categoryType=shield"),
-          get<PredefinedAnswer[]>("/predefined-answers?type=shield"),
-          get<UserAnswerDetail[]>(
-            `/shields/${encodeURIComponent(shield.id)}/answers`,
-          ),
-          get<Evidence[]>(
-            `/shields/${encodeURIComponent(shield.id)}/evidences`,
-          ),
-        ]);
-      const orderedCategories = (categoryRows ?? []).sort((a, b) =>
-        a.createdAt.localeCompare(b.createdAt),
-      );
-      const orderedQuestions = (questionRows ?? []).sort(
-        (a, b) => a.displayOrder - b.displayOrder || a.id.localeCompare(b.id),
-      );
-      const orderedAnswers = (answerRows ?? []).sort(
-        (a, b) => a.displayOrder - b.displayOrder || a.id.localeCompare(b.id),
-      );
-      const initial: Record<string, string[]> = {};
-      for (const answer of savedRows ?? []) {
-        initial[answer.questionId] = answer.selections.map(
-          (selection) => selection.predefinedAnswerId,
-        );
-      }
+      const [questionRows, savedRows, evidenceRows] = await Promise.all([
+        get<Question[]>("/questions?type=shield"),
+        get<UserAnswerDetail[]>(
+          `/shields/${encodeURIComponent(shield.id)}/answers`,
+        ),
+        get<Evidence[]>(`/shields/${encodeURIComponent(shield.id)}/evidences`),
+      ]);
+      const initial = selectionsByQuestion(savedRows ?? []);
       const evidencesByQuestion: Record<string, Evidence[]> = {};
       const evidenceDraftsByQuestion: Record<
         string,
@@ -559,8 +523,8 @@ function App() {
         evidencesByQuestion[evidence.questionId] ??= [];
         evidencesByQuestion[evidence.questionId].push(evidence);
         evidenceDraftsByQuestion[evidence.questionId] = {
-          description: evidence.description,
-          url: evidence.url,
+          description: evidence.desc ?? "",
+          url: evidence.url ?? "",
         };
       }
       setActiveShield(shield);
@@ -570,9 +534,7 @@ function App() {
           !isBusinessManager ||
           !["waiting-4-answers", "waiting-4-evidences"].includes(shield.state),
       );
-      setCategories(orderedCategories);
-      setQuestions(orderedQuestions);
-      setPredefinedAnswers(orderedAnswers);
+      setQuestions(questionRows ?? []);
       setLaunchAnswers(initial);
       setSavedAnswers(initial);
       setEvidenceByQuestion(evidencesByQuestion);
@@ -587,55 +549,24 @@ function App() {
     }
   }
 
-  async function beginLaunch(asset: Asset, isNewRequest = false) {
-    setNotice({
-      kind: "info",
-      text: isNewRequest
-        ? "Asset request saved. Starting its LAUNCH questionnaire…"
-        : "Starting a new LAUNCH questionnaire…",
-    });
-    const previousLaunchId = asset.lastLaunchId ?? "";
+  async function beginLaunch(asset: Asset) {
+    setNotice({ kind: "info", text: "Starting a new LAUNCH questionnaire…" });
     try {
-      await post("/launches", { assetId: asset.id });
-      const deadline = Date.now() + 8000;
-      while (Date.now() < deadline) {
-        await new Promise((resolve) => window.setTimeout(resolve, 400));
-        const [freshAsset, history] = await Promise.all([
-          get<Asset>(`/assets/${encodeURIComponent(asset.id)}`),
-          get<Launch[]>(
-            `/assets/${encodeURIComponent(asset.id)}/launches`,
-          ),
-        ]);
-        if (
-          freshAsset.lastLaunchId &&
-          freshAsset.lastLaunchId !== previousLaunchId
-        ) {
-          const createdLaunch = (history ?? []).find(
-            (launch) => launch.id === freshAsset.lastLaunchId,
-          );
-          if (createdLaunch) {
-            await refreshDashboard();
-            await loadLaunch(createdLaunch);
-            setNotice({
-              kind: "success",
-              text: "LAUNCH is ready. Your answers are saved only when you choose Save progress.",
-            });
-            return;
-          }
-        }
-      }
+      const launch = await post<Launch>("/launches", {
+        assetId: asset.id,
+        actor: activeWorkerId,
+      });
       await refreshDashboard();
+      await loadLaunch(launch);
       setNotice({
-        kind: "info",
-        text: "The LAUNCH request was accepted. It will appear here when the workflow worker creates it.",
+        kind: "success",
+        text: "LAUNCH is ready. Your answers are saved only when you choose Save progress.",
       });
     } catch (error) {
       await refreshDashboard();
       setNotice({
         kind: "error",
-        text: isNewRequest
-          ? `The asset request was saved, but LAUNCH could not be started: ${errorText(error)}`
-          : `LAUNCH could not be started: ${errorText(error)}`,
+        text: `LAUNCH could not be started: ${errorText(error)}`,
       });
     }
   }
@@ -659,7 +590,7 @@ function App() {
     let existing: Shield[];
     try {
       existing = (await get<Shield[]>(
-        `/assets/${encodeURIComponent(asset.id)}/shields`,
+        `/shields?assetId=${encodeURIComponent(asset.id)}`,
       )) ?? [];
     } catch (error) {
       setNotice({
@@ -686,34 +617,18 @@ function App() {
       return;
     }
 
-    const previousShieldId = newestFirst[0]?.id;
     setNotice({ kind: "info", text: "Starting a SHIELD assessment…" });
     try {
-      await post("/shields", { assetId: asset.id });
-      const deadline = Date.now() + 8000;
-      while (Date.now() < deadline) {
-        await new Promise((resolve) => window.setTimeout(resolve, 400));
-        const history = await get<Shield[]>(
-          `/assets/${encodeURIComponent(asset.id)}/shields`,
-        );
-        const createdShield = (history ?? [])
-          .filter((shield) => shield.id !== previousShieldId)
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
-        if (createdShield) {
-          await refreshDashboard();
-          await loadAsset(asset);
-          await loadShield(createdShield, false);
-          setNotice({
-            kind: "success",
-            text: "SHIELD is ready. Record the observed exposure and supporting evidence.",
-          });
-          return;
-        }
-      }
+      const createdShield = await post<Shield>("/shields", {
+        assetId: asset.id,
+        actor: activeWorkerId,
+      });
       await refreshDashboard();
+      await loadAsset(asset);
+      await loadShield(createdShield, false);
       setNotice({
-        kind: "info",
-        text: "The SHIELD request was accepted. It will appear when the workflow worker creates it.",
+        kind: "success",
+        text: "SHIELD is ready. Record the observed exposure and supporting evidence.",
       });
     } catch (error) {
       setNotice({
@@ -730,7 +645,7 @@ function App() {
     try {
       await post(
         `/launches/${encodeURIComponent(activeLaunch.id)}/validate-tier`,
-        { tierId: tierOverride },
+        { tierId: tierOverride, actor: activeWorkerId },
       );
       const validated = {
         ...activeLaunch,
@@ -751,10 +666,9 @@ function App() {
       setView("dashboard");
       setNotice({
         kind: "success",
-        text: "LAUNCH tier validated. SHIELD starts automatically and will appear in your work queue shortly.",
+        text: "LAUNCH tier validated. SHIELD has started and is in your work queue.",
       });
-      // The SHIELD is started by the workflow after validation; pick it up without a manual refresh.
-      window.setTimeout(() => void refreshDashboard(), 2000);
+      await refreshDashboard(false);
     } catch (error) {
       setLaunchError(errorText(error));
     } finally {
@@ -768,7 +682,7 @@ function App() {
     }
     const submissions = revisedQuestions.map((question) => ({
       questionId: question.id,
-      predefinedAnswerIds: launchAnswers[question.id] ?? [],
+      answerIds: launchAnswers[question.id] ?? [],
     }));
     const previousTierId = activeLaunch.tierId;
     setLaunchSaving(true);
@@ -776,7 +690,7 @@ function App() {
     try {
       const result = await post<{ tierId?: string }>(
         `/launches/${encodeURIComponent(activeLaunch.id)}/revise-answers`,
-        { answers: submissions },
+        { answers: submissions, actor: activeWorkerId },
       );
       const revised = {
         ...activeLaunch,
@@ -789,17 +703,20 @@ function App() {
       setActiveLaunch(revised);
       setSavedAnswers(launchAnswers);
       setAnswerHistory(
-        (await get<AnswerHistoryEntry[]>(
-          `/launches/${encodeURIComponent(activeLaunch.id)}/history`,
-        )) ?? [],
+        revisionsOf(
+          (await get<UserAnswerDetail[]>(
+            `/launches/${encodeURIComponent(activeLaunch.id)}/answers`,
+          )) ?? [],
+          activeLaunch,
+        ),
       );
       const newName = revised.tierId ? tierById.get(revised.tierId)?.name : "";
       setNotice({
         kind: "success",
         text:
           revised.tierId === previousTierId
-            ? "Your revisions were recorded in the answer history. The suggested tier is unchanged."
-            : `Your revisions were recorded in the answer history. The suggested tier is now ${newName || "updated"}.`,
+            ? "Your revisions were recorded under your name. The suggested tier is unchanged."
+            : `Your revisions were recorded under your name. The suggested tier is now ${newName || "updated"}.`,
       });
     } catch (error) {
       setLaunchError(errorText(error));
@@ -823,7 +740,7 @@ function App() {
       .filter((question) => (launchAnswers[question.id] ?? []).length > 0)
       .map((question) => ({
         questionId: question.id,
-        predefinedAnswerIds: launchAnswers[question.id],
+        answerIds: launchAnswers[question.id],
       }));
     setShieldSaving(true);
     setLaunchError("");
@@ -832,7 +749,7 @@ function App() {
         `/shields/${encodeURIComponent(activeShield.id)}/${
           finalize ? "finalize-answers" : "submit-answers"
         }`,
-        { answers: submissions },
+        { answers: submissions, actor: activeWorkerId },
       );
       setSavedAnswers(launchAnswers);
       if (finalize) {
@@ -884,29 +801,34 @@ function App() {
     setShieldSaving(true);
     setLaunchError("");
     try {
-      await post(
+      const result = await post<{ score?: number }>(
         `/shields/${encodeURIComponent(activeShield.id)}/${
           finalize ? "finalize-evidences" : "submit-evidences"
         }`,
-        { evidences },
+        { evidences, actor: activeWorkerId },
       );
       if (finalize) {
-        const submitted = { ...activeShield, state: "evidences-submitted" };
-        setActiveShield(submitted);
+        const completed = {
+          ...activeShield,
+          state: "completed",
+          score: result.score ?? activeShield.score,
+        };
+        setActiveShield(completed);
         setShields((current) =>
           current.map((shield) =>
-            shield.id === submitted.id ? submitted : shield,
+            shield.id === completed.id ? completed : shield,
           ),
         );
         setAssetShields((current) =>
           current.map((shield) =>
-            shield.id === submitted.id ? submitted : shield,
+            shield.id === completed.id ? completed : shield,
           ),
         );
         setAssessmentReadOnly(true);
+        await refreshDashboard(false);
         setNotice({
           kind: "success",
-          text: "SHIELD evidence submitted. The assessment is being finalized.",
+          text: `SHIELD completed. Exposure score: ${completed.score} / 45.`,
         });
       } else {
         setNotice({ kind: "success", text: "SHIELD evidence saved." });
@@ -916,13 +838,6 @@ function App() {
     } finally {
       setShieldSaving(false);
     }
-  }
-
-  async function createAssetRequest(request: AssetRequest) {
-    const created = await post<Asset>("/assets", request);
-    setShowRequestDialog(false);
-    await refreshDashboard();
-    await beginLaunch(created, true);
   }
 
   function changeAnswer(question: Question, answerId: string) {
@@ -969,7 +884,7 @@ function App() {
       .filter((question) => (launchAnswers[question.id] ?? []).length > 0)
       .map((question) => ({
         questionId: question.id,
-        predefinedAnswerIds: launchAnswers[question.id],
+        answerIds: launchAnswers[question.id],
       }));
     setLaunchSaving(true);
     setLaunchError("");
@@ -978,7 +893,7 @@ function App() {
         `/launches/${encodeURIComponent(activeLaunch.id)}/${
           finalize ? "finalize-answers" : "submit-answers"
         }`,
-        { answers: submissions },
+        { answers: submissions, actor: activeWorkerId },
       );
       if (finalize) {
         setLaunches((current) =>
@@ -1021,10 +936,9 @@ function App() {
     setNotice(null);
   }
 
-  const category = categories[categoryIndex];
-  const categoryQuestions = category
-    ? questions.filter((question) => question.categoryId === category.id)
-    : [];
+  // Each question is its own category: the step panel lists the questions by title.
+  const category = questions[categoryIndex];
+  const categoryQuestions = category ? [category] : [];
   const unansweredCount = questions.filter(
     (question) => (launchAnswers[question.id] ?? []).length === 0,
   ).length;
@@ -1049,28 +963,25 @@ function App() {
           ),
       )
     : [];
-  const launchOwnerId = assets.find(
-    (asset) => asset.id === activeLaunch?.assetId,
-  )?.businessOwner;
-  // Changes made by anyone but the business owner, i.e. a manager's revisions.
   const revisionsByQuestion = useMemo(() => {
-    const byQuestion = new Map<string, AnswerHistoryEntry[]>();
+    const byQuestion = new Map<string, AnswerRevision[]>();
     for (const entry of answerHistory) {
-      if (entry.changedBy === launchOwnerId) continue;
       byQuestion.set(entry.questionId, [
         ...(byQuestion.get(entry.questionId) ?? []),
         entry,
       ]);
     }
     return byQuestion;
-  }, [answerHistory, launchOwnerId]);
+  }, [answerHistory]);
   const workerName = (id: string) =>
     workers.find((worker) => worker.id === id)?.name ?? id;
   const answerText = (id?: string) =>
-    predefinedAnswers.find((answer) => answer.id === id)?.text ?? "";
+    questions
+      .flatMap((question) => question.answers)
+      .find((answer) => answer.id === id)?.text ?? "";
 
   useEffect(() => {
-    if (view !== "assessment" || categories.length < 2) return;
+    if (view !== "assessment" || questions.length < 2) return;
     function onKeyDown(event: KeyboardEvent) {
       if (!event.altKey || !["ArrowLeft", "ArrowRight"].includes(event.key)) {
         return;
@@ -1078,13 +989,13 @@ function App() {
       event.preventDefault();
       setCategoryIndex((current) =>
         event.key === "ArrowRight"
-          ? Math.min(current + 1, categories.length - 1)
+          ? Math.min(current + 1, questions.length - 1)
           : Math.max(current - 1, 0),
       );
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [categories.length, view]);
+  }, [questions.length, view]);
 
   return (
     <div className="app-shell">
@@ -1203,15 +1114,6 @@ function App() {
                     : "Validate submitted LAUNCH assessments and assess observable SHIELD exposure for assigned assets."}
                 </p>
               </div>
-              {isBusinessOwner && (
-                <button
-                  className="button button-primary"
-                  onClick={() => setShowRequestDialog(true)}
-                  disabled={workers.length === 0}
-                >
-                  <span className="button-plus">＋</span> Request a new asset
-                </button>
-              )}
             </div>
 
             <div className="metric-grid">
@@ -1486,17 +1388,9 @@ function App() {
                   </h3>
                   <p>
                     {isBusinessOwner
-                      ? "Request a new secure room or area to begin its LAUNCH assessment."
+                      ? "Secure rooms and areas assigned to you as business owner will appear here."
                       : "Assets assigned to you as business manager will appear here."}
                   </p>
-                  {isBusinessOwner && (
-                    <button
-                      className="button button-primary"
-                      onClick={() => setShowRequestDialog(true)}
-                    >
-                      Request an asset
-                    </button>
-                  )}
                 </div>
               ) : (
                 <>
@@ -1937,17 +1831,14 @@ function App() {
                     <h2>Baselines</h2>
                     {assetBaselines.length === 0 ? (
                       <p className="muted">
-                        Baselines will appear after the assessment and security
-                        review are complete.
+                        Baselines appear once the asset has a validated tier.
                       </p>
                     ) : (
                       <ul className="record-list">
                         {assetBaselines.map((baseline) => (
                           <li key={baseline.id}>
-                            <span>{baseline.id}</span>
-                            <span className="state-pill">
-                              {baseline.state.replaceAll("-", " ")}
-                            </span>
+                            <span>{baseline.name}</span>
+                            <span className="state-pill">{baseline.title}</span>
                           </li>
                         ))}
                       </ul>
@@ -2032,7 +1923,7 @@ function App() {
                     </h1>
                     <p>
                       {managerCanValidate
-                        ? "Review the submitted answers. You can correct an answer if needed (every change is recorded in the answer history), then confirm the calculated tier or select an override."
+                        ? "Review the submitted answers. You can correct an answer if needed (your changes are saved under your name and the tier is recalculated), then confirm the calculated tier or select an override."
                         : assessmentReadOnly
                         ? `Viewing saved ${assessmentType.toUpperCase()} answers${activeLaunch ? ` · ${launchStateLabel(activeLaunch.state)}` : activeShield ? ` · ${shieldStateLabel(activeShield.state)}` : ""}. This historical assessment cannot be changed.`
                         : assessmentType === "shield"
@@ -2076,16 +1967,9 @@ function App() {
                       {assessmentType.toUpperCase()} CATEGORIES
                     </div>
                     <div className="step-list">
-                      {categories.map((item, index) => {
-                        const itemQuestions = questions.filter(
-                          (question) => question.categoryId === item.id,
-                        );
+                      {questions.map((item, index) => {
                         const complete =
-                          itemQuestions.length > 0 &&
-                          itemQuestions.every(
-                            (question) =>
-                              (launchAnswers[question.id] ?? []).length > 0,
-                          );
+                          (launchAnswers[item.id] ?? []).length > 0;
                         return (
                           <button
                             className={`step-button ${
@@ -2124,7 +2008,7 @@ function App() {
                         <div className="question-topline">
                           <span className="eyebrow">
                             CATEGORY {String(categoryIndex + 1).padStart(2, "0")}{" "}
-                            OF {String(categories.length).padStart(2, "0")}
+                            OF {String(questions.length).padStart(2, "0")}
                           </span>
                           <span className="optional-label">
                             {assessmentType === "launch"
@@ -2137,9 +2021,6 @@ function App() {
                           </span>
                         </div>
                         <h2>{category.title}</h2>
-                        {category.text && (
-                          <p className="category-intro">{category.text}</p>
-                        )}
                         {categoryQuestions.length === 0 ? (
                           <div className="inline-error" role="alert">
                             No questions are configured for this category.
@@ -2148,9 +2029,7 @@ function App() {
                           categoryQuestions.map((question) => {
                             const selected =
                               launchAnswers[question.id] ?? [];
-                            const options = predefinedAnswers.filter(
-                              (answer) => answer.questionId === question.id,
-                            );
+                            const options = question.answers;
                             return (
                               <fieldset
                                 className="question-fieldset"
@@ -2197,7 +2076,7 @@ function App() {
                                           <span className="answer-text">
                                             {answer.text}
                                           </span>
-                                          {answer.points > 0 && (
+                                          {question.weightType === "coefficient" && (
                                             <span className="answer-order">
                                               {String(answerIndex + 1).padStart(
                                                 2,
@@ -2226,19 +2105,8 @@ function App() {
                                           <strong>
                                             {workerName(entry.changedBy)}
                                           </strong>{" "}
-                                          {entry.previousPredefinedAnswerId &&
-                                          entry.newPredefinedAnswerId
-                                            ? "changed"
-                                            : entry.newPredefinedAnswerId
-                                              ? "added"
-                                              : "removed"}{" "}
-                                          {entry.previousPredefinedAnswerId &&
-                                            `“${answerText(entry.previousPredefinedAnswerId)}”`}
-                                          {entry.previousPredefinedAnswerId &&
-                                            entry.newPredefinedAnswerId &&
-                                            " → "}
-                                          {entry.newPredefinedAnswerId &&
-                                            `“${answerText(entry.newPredefinedAnswerId)}”`}
+                                          selected{" "}
+                                          {`“${answerText(entry.answerId)}”`}
                                           <span>
                                             {" "}
                                             · {formatDate(entry.changedAt)}
@@ -2352,8 +2220,7 @@ function App() {
                                             key={evidence.id}
                                           >
                                             <span>
-                                              {evidence.description ||
-                                                "Evidence source"}
+                                              {evidence.desc || "Evidence source"}
                                             </span>
                                             {evidence.url &&
                                               safeEvidenceHref(evidence.url) && (
@@ -2398,10 +2265,10 @@ function App() {
                             className="button button-secondary"
                             onClick={() =>
                               setCategoryIndex((index) =>
-                                Math.min(categories.length - 1, index + 1),
+                                Math.min(questions.length - 1, index + 1),
                               )
                             }
-                            disabled={categoryIndex === categories.length - 1}
+                            disabled={categoryIndex === questions.length - 1}
                           >
                             Next category →
                           </button>
@@ -2434,7 +2301,7 @@ function App() {
                               changed
                             </strong>
                             <p>
-                              Save to record your changes in the answer history
+                              Save to record your changes under your name
                               and recalculate the suggested tier. Validate the
                               tier after saving.
                             </p>
@@ -2564,7 +2431,7 @@ function App() {
                     )}
                     <p className="privacy-note">
                       {managerCanValidate
-                        ? "Changes you make to the owner's answers are saved under your name in the answer history; the owner's original answers are kept."
+                        ? "Changes you make to the owner's answers are saved under your name and replace the owner's selection; the suggested tier is recalculated."
                         : assessmentReadOnly
                           ? "This saved assessment is read-only. Use Back to asset details to return to the assessment history."
                         : assessmentType === "shield"
@@ -2588,16 +2455,6 @@ function App() {
         )}
       </main>
 
-      {showRequestDialog && (
-        <AssetRequestDialog
-          ownerId={activeWorkerId}
-          ownerName={owner?.name ?? "Business owner"}
-          owners={ownerOptions}
-          managers={managerOptions}
-          onClose={() => setShowRequestDialog(false)}
-          onSubmit={createAssetRequest}
-        />
-      )}
     </div>
   );
 }
@@ -2618,221 +2475,6 @@ function Metric({
       <div className="metric-label">{label}</div>
       <div className="metric-value">{value}</div>
       <div className="metric-caption">{caption}</div>
-    </div>
-  );
-}
-
-function AssetRequestDialog({
-  ownerId,
-  ownerName,
-  owners,
-  managers,
-  onClose,
-  onSubmit,
-}: {
-  ownerId: string;
-  ownerName: string;
-  owners: Worker[];
-  managers: Worker[];
-  onClose: () => void;
-  onSubmit: (request: AssetRequest) => Promise<void>;
-}) {
-  const [form, setForm] = useState<AssetRequest>({
-    name: "",
-    campus: "",
-    building: "",
-    floor: "",
-    space: "",
-    priority: "normal",
-    businessOwnerId: ownerId,
-    businessManagerId: managers[0]?.id ?? "",
-  });
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    setForm((current) => ({
-      ...current,
-      businessOwnerId: ownerId || current.businessOwnerId,
-      businessManagerId:
-        current.businessManagerId &&
-        managers.some((manager) => manager.id === current.businessManagerId)
-          ? current.businessManagerId
-          : (managers[0]?.id ?? ""),
-    }));
-  }, [ownerId, managers]);
-
-  function update(field: keyof AssetRequest, value: string) {
-    setForm((current) => ({ ...current, [field]: value }));
-  }
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSubmitting(true);
-    setError("");
-    try {
-      await onSubmit(form);
-    } catch (submitError) {
-      setError(errorText(submitError));
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  return (
-    <div
-      className="modal-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !submitting) onClose();
-      }}
-    >
-      <section
-        className="request-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="request-title"
-      >
-        <div className="dialog-heading">
-          <div>
-            <div className="eyebrow">NEW SECURE SPACE</div>
-            <h2 id="request-title">Request an asset</h2>
-            <p>
-              Add the room or area details. A LAUNCH questionnaire will be
-              created next.
-            </p>
-          </div>
-          <button
-            className="dialog-close"
-            onClick={onClose}
-            disabled={submitting}
-            aria-label="Close dialog"
-          >
-            ×
-          </button>
-        </div>
-        <form onSubmit={submit}>
-          <div className="form-grid">
-            <label className="form-field form-full">
-              <span>Room or area name *</span>
-              <input
-                required
-                autoFocus
-                value={form.name}
-                onChange={(event) => update("name", event.target.value)}
-                placeholder="e.g. North Campus Archive"
-              />
-            </label>
-            <label className="form-field">
-              <span>Campus *</span>
-              <input
-                required
-                value={form.campus}
-                onChange={(event) => update("campus", event.target.value)}
-                placeholder="e.g. North Campus"
-              />
-            </label>
-            <label className="form-field">
-              <span>Building *</span>
-              <input
-                required
-                value={form.building}
-                onChange={(event) => update("building", event.target.value)}
-                placeholder="e.g. A2"
-              />
-            </label>
-            <label className="form-field">
-              <span>Floor</span>
-              <input
-                value={form.floor}
-                onChange={(event) => update("floor", event.target.value)}
-                placeholder="e.g. 2"
-              />
-            </label>
-            <label className="form-field">
-              <span>Room / space</span>
-              <input
-                value={form.space}
-                onChange={(event) => update("space", event.target.value)}
-                placeholder="e.g. ARC-02"
-              />
-            </label>
-            <label className="form-field">
-              <span>Business owner</span>
-              <select
-                value={form.businessOwnerId}
-                onChange={(event) =>
-                  update("businessOwnerId", event.target.value)
-                }
-              >
-                {owners.map((worker) => (
-                  <option value={worker.id} key={worker.id}>
-                    {worker.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="form-field">
-              <span>Business manager *</span>
-              <select
-                required
-                value={form.businessManagerId}
-                onChange={(event) =>
-                  update("businessManagerId", event.target.value)
-                }
-              >
-                {managers.map((worker) => (
-                  <option value={worker.id} key={worker.id}>
-                    {worker.name} · {worker.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="form-field">
-              <span>Priority</span>
-              <select
-                value={form.priority}
-                onChange={(event) => update("priority", event.target.value)}
-              >
-                <option value="normal">Normal</option>
-                <option value="high">High</option>
-                <option value="low">Low</option>
-              </select>
-            </label>
-          </div>
-          <p className="form-owner-note">
-            Requested by {ownerName}. The asset is saved before its LAUNCH
-            workflow starts.
-          </p>
-          {error && (
-            <div className="inline-error" role="alert">
-              {error}
-            </div>
-          )}
-          <div className="dialog-actions">
-            <button
-              type="button"
-              className="button button-secondary"
-              onClick={onClose}
-              disabled={submitting}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="button button-primary"
-              disabled={submitting || managers.length === 0}
-            >
-              {submitting ? "Saving request…" : "Save asset request"}
-            </button>
-          </div>
-          {managers.length === 0 && (
-            <p className="form-error">
-              No business managers are available in the API to assign.
-            </p>
-          )}
-        </form>
-      </section>
     </div>
   );
 }

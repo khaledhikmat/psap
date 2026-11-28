@@ -3,7 +3,6 @@ package data
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -23,51 +22,46 @@ import (
 // Tables are derived from the models' `db` tags, so the model structs are the single source
 // of truth for the schema. Columns added to a model are added to its table on startup.
 var (
-	workersTable            = newTable[model.Worker]("WORKERS", "ID")
-	assetsTable             = newTable[model.Asset]("ASSETS", "ASSET_ID")
-	questionCategoriesTable = newTable[model.QuestionCategory]("QUESTION_CATEGORIES", "ID")
-	questionsTable          = newTable[model.Question]("QUESTIONS", "ID")
-	predefinedAnswersTable  = newTable[model.PredefinedAnswer]("PREDEFINED_ANSWERS", "ID")
-	userAnswersTable        = newTable[model.UserAnswer]("USER_ANSWERS", "ID")
-	userSelectionsTable     = newTable[model.UserAnswerSelection]("USER_ANSWER_SELECTIONS", "ID")
-	userAnswerHistoryTable  = newTable[model.UserAnswerHistory]("USER_ANSWER_HISTORY", "ID")
-	launchesTable           = newTable[model.Launch]("LAUNCHES", "ID")
-	shieldsTable            = newTable[model.Shield]("SHIELDS", "ID")
-	evidencesTable          = newTable[model.Evidence]("EVIDENCES", "ID")
-	baselinesTable          = newTable[model.Baseline]("BASELINES", "ID")
-	actionItemsTable        = newTable[model.ActionItem]("ACTION_ITEMS", "ID")
-	tiersTable              = newTable[model.Tier]("TIERS", "ID")
+	workersTable         = newTable[model.Worker]("WORKERS", "ID")
+	tiersTable           = newTable[model.Tier]("TIERS", "ID")
+	baselinesTable       = newTable[model.Baseline]("BASELINES", "ID")
+	assetsTable          = newTable[model.Asset]("ASSETS", "ASSET_ID")
+	questionsTable       = newTable[model.Question]("QUESTIONS", "ID")
+	answersTable         = newTable[model.Answer]("ANSWERS", "ID")
+	assessmentsTable     = newTable[model.Assessment]("ASSESSMENTS", "ID")
+	launchesTable        = newTable[model.Launch]("LAUNCHES", "ID")
+	launchAnswersTable   = newTable[model.LaunchAnswer]("LAUNCH_ANSWERS", "ID")
+	launchEvidencesTable = newTable[model.LaunchEvidence]("LAUNCH_EVIDENCES", "ID")
+	shieldsTable         = newTable[model.Shield]("SHIELDS", "ID")
+	shieldAnswersTable   = newTable[model.ShieldAnswer]("SHIELD_ANSWERS", "ID")
+	shieldEvidencesTable = newTable[model.ShieldEvidence]("SHIELD_EVIDENCES", "ID")
+	threatAnswersTable   = newTable[model.ThreatAnswer]("THREAT_ANSWERS", "ID")
+	threatEvidencesTable = newTable[model.ThreatEvidence]("THREAT_EVIDENCES", "ID")
+	actionItemsTable     = newTable[model.ActionItem]("ACTION_ITEMS", "ID")
 
 	allTables = []table{
-		workersTable, assetsTable, questionCategoriesTable, questionsTable, predefinedAnswersTable,
-		userAnswersTable, userSelectionsTable, userAnswerHistoryTable, launchesTable, shieldsTable, evidencesTable, baselinesTable, actionItemsTable, tiersTable,
+		workersTable, tiersTable, baselinesTable, assetsTable, questionsTable, answersTable, assessmentsTable,
+		launchesTable, launchAnswersTable, launchEvidencesTable,
+		shieldsTable, shieldAnswersTable, shieldEvidencesTable,
+		threatAnswersTable, threatEvidencesTable, actionItemsTable,
 	}
 )
 
 var schemaExtras = []string{
-	`CREATE TABLE IF NOT EXISTS EVENTS (
-		ID INTEGER PRIMARY KEY AUTOINCREMENT,
-		CREATED_AT TEXT NOT NULL,
-		PAYLOAD TEXT NOT NULL
-	)`,
-	`CREATE INDEX IF NOT EXISTS ASSETS_NAME_IDX ON ASSETS (ASSET_NAME)`,
-	`CREATE INDEX IF NOT EXISTS QUESTION_CATEGORIES_TYPE_IDX ON QUESTION_CATEGORIES (TYPE)`,
-	`CREATE INDEX IF NOT EXISTS QUESTIONS_CATEGORY_IDX ON QUESTIONS (CATEGORY_ID)`,
-	`CREATE INDEX IF NOT EXISTS PREDEFINED_ANSWERS_QUESTION_IDX ON PREDEFINED_ANSWERS (QUESTION_ID)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS USER_ANSWERS_LAUNCH_QUESTION_IDX ON USER_ANSWERS (LAUNCH_ID, QUESTION_ID) WHERE LAUNCH_ID IS NOT NULL`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS USER_ANSWERS_SHIELD_QUESTION_IDX ON USER_ANSWERS (SHIELD_ID, QUESTION_ID) WHERE SHIELD_ID IS NOT NULL`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS USER_ANSWER_SELECTIONS_UNIQUE_IDX ON USER_ANSWER_SELECTIONS (USER_ANSWER_ID, PREDEFINED_ANSWER_ID)`,
-	`CREATE INDEX IF NOT EXISTS USER_ANSWER_HISTORY_ANSWER_IDX ON USER_ANSWER_HISTORY (USER_ANSWER_ID)`,
-	`CREATE INDEX IF NOT EXISTS USER_ANSWER_HISTORY_LAUNCH_IDX ON USER_ANSWER_HISTORY (LAUNCH_ID) WHERE LAUNCH_ID IS NOT NULL`,
-	`CREATE INDEX IF NOT EXISTS USER_ANSWER_HISTORY_SHIELD_IDX ON USER_ANSWER_HISTORY (SHIELD_ID) WHERE SHIELD_ID IS NOT NULL`,
+	`CREATE INDEX IF NOT EXISTS TIERS_POINTS_IDX ON TIERS (FROM_POINT, TO_POINT)`,
+	`CREATE INDEX IF NOT EXISTS BASELINES_TIER_IDX ON BASELINES (TIER_ID)`,
+	`CREATE INDEX IF NOT EXISTS QUESTIONS_TYPE_IDX ON QUESTIONS (TYPE)`,
+	`CREATE INDEX IF NOT EXISTS ANSWERS_QUESTION_IDX ON ANSWERS (QUESTION_ID)`,
+	`CREATE INDEX IF NOT EXISTS ASSESSMENTS_ASSET_IDX ON ASSESSMENTS (ASSET_ID)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS LAUNCH_ANSWERS_UNIQUE_IDX ON LAUNCH_ANSWERS (LAUNCH_ID, QUESTION_ID, ANSWER_ID)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS SHIELD_ANSWERS_UNIQUE_IDX ON SHIELD_ANSWERS (SHIELD_ID, QUESTION_ID, ANSWER_ID)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS THREAT_ANSWERS_UNIQUE_IDX ON THREAT_ANSWERS (THREAT_ID, QUESTION_ID, ANSWER_ID)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS LAUNCH_EVIDENCES_UNIQUE_IDX ON LAUNCH_EVIDENCES (LAUNCH_ID, QUESTION_ID)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS SHIELD_EVIDENCES_UNIQUE_IDX ON SHIELD_EVIDENCES (SHIELD_ID, QUESTION_ID)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS THREAT_EVIDENCES_UNIQUE_IDX ON THREAT_EVIDENCES (THREAT_ID, QUESTION_ID)`,
 	`CREATE INDEX IF NOT EXISTS LAUNCHES_ASSET_IDX ON LAUNCHES (ASSET_ID)`,
 	`CREATE INDEX IF NOT EXISTS SHIELDS_ASSET_IDX ON SHIELDS (ASSET_ID)`,
-	`CREATE INDEX IF NOT EXISTS EVIDENCES_LAUNCH_IDX ON EVIDENCES (LAUNCH_ID) WHERE LAUNCH_ID IS NOT NULL`,
-	`CREATE INDEX IF NOT EXISTS EVIDENCES_SHIELD_IDX ON EVIDENCES (SHIELD_ID) WHERE SHIELD_ID IS NOT NULL`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS EVIDENCES_USER_ANSWER_IDX ON EVIDENCES (USER_ANSWER_ID)`,
-	`CREATE INDEX IF NOT EXISTS BASELINES_ASSET_IDX ON BASELINES (ASSET_ID)`,
 	`CREATE INDEX IF NOT EXISTS ACTION_ITEMS_BASELINE_IDX ON ACTION_ITEMS (BASELINE_ID)`,
-	`CREATE INDEX IF NOT EXISTS TIERS_POINTS_IDX ON TIERS (FROM_POINT, TO_POINT)`,
 }
 
 type sqliteService struct {
@@ -75,14 +69,15 @@ type sqliteService struct {
 }
 
 // NewSQLLite opens (creating if needed) the SQLite database named by the config service,
-// brings its schema up to date and seeds empty tables. Call Finalize to close the database.
+// brings its schema up to date and seeds the empty reference tables. Call Finalize to close
+// the database.
 func NewSQLLite(canxCtx context.Context, cfgSvc config.IService) IService {
 	file := "psap.db"
 	if cfgSvc != nil && cfgSvc.SQLiteFile() != "" {
 		file = cfgSvc.SQLiteFile()
 	}
 
-	// WAL + busy_timeout let several processes (http server, workers, CLI) share the file.
+	// WAL + busy_timeout let several processes share the file.
 	dsn := "file:" + file + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
 	db, err := sqlx.Open("sqlite", dsn)
 	if err == nil {
@@ -162,22 +157,13 @@ func (s *sqliteService) withTx(ctx context.Context, fn func(tx *sqlx.Tx) error) 
 	return tx.Commit()
 }
 
-// NewEvent stores an arbitrary event as JSON.
-func (s *sqliteService) NewEvent(ctx context.Context, evt interface{}) error {
-	payload, err := json.Marshal(evt)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO EVENTS (CREATED_AT, PAYLOAD) VALUES (?, ?)`, now(), string(payload))
-	return err
-}
-
 // Generic table access
 
 // dbtx is satisfied by both *sqlx.DB and *sqlx.Tx, so the helpers below work in and out of
 // transactions.
 type dbtx interface {
 	NamedExecContext(ctx context.Context, query string, arg interface{}) (sql.Result, error)
+	ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error)
 	GetContext(ctx context.Context, dest interface{}, query string, args ...interface{}) error
 	SelectContext(ctx context.Context, dest interface{}, query string, args ...interface{}) error
 }
@@ -206,12 +192,12 @@ func newTable[T any](name, id string) table {
 			continue
 		}
 
-		// Check if the field is a pointer (nullable)
+		// A pointer field is nullable
 		fieldType := f.Type
 		nullable := false
 		if fieldType.Kind() == reflect.Ptr {
 			nullable = true
-			fieldType = fieldType.Elem() // get the underlying type
+			fieldType = fieldType.Elem()
 		}
 
 		sqlType := "TEXT"
@@ -220,6 +206,10 @@ func newTable[T any](name, id string) table {
 			sqlType = "INTEGER"
 		case reflect.Float32, reflect.Float64:
 			sqlType = "REAL"
+		}
+		// The driver turns DATETIME columns back into time.Time when scanning.
+		if fieldType == reflect.TypeFor[time.Time]() {
+			sqlType = "DATETIME"
 		}
 		c := column{name: tag, sqlType: sqlType, index: i, nullable: nullable}
 		t.cols = append(t.cols, c)

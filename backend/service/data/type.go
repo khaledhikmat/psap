@@ -12,6 +12,9 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrAlreadyExists is returned when a new entity's ID is already taken.
 	ErrAlreadyExists = errors.New("already exists")
+	// ErrInvalid is returned (wrapped) for an answer or evidence submission that can never be saved
+	// (unknown question, an answer of another question, no answer). Retrying does not help.
+	ErrInvalid = errors.New("invalid answer")
 	// ErrInvalidState is returned when a state transition is attempted from the wrong state.
 	ErrInvalidState = errors.New("invalid entity state")
 )
@@ -21,11 +24,38 @@ type IService interface {
 	// not be used afterwards.
 	Finalize()
 
+	// The reference data (workers, tiers, baselines, assets and questions with their answers) is
+	// seeded into the database and is read-only through this service. Assets are the exception
+	// only in that the assessment operations below keep their state and last assessment current.
+	RetrieveWorkers(ctx context.Context) ([]model.Worker, error)
+	RetrieveWorkerByID(ctx context.Context, id string) (model.Worker, error)
+
+	RetrieveTiers(ctx context.Context) ([]model.Tier, error)
+	RetrieveTierByID(ctx context.Context, id string) (model.Tier, error)
+	// RetrieveTierByPoints returns the tier whose [FromPoint, ToPoint] range contains points.
+	RetrieveTierByPoints(ctx context.Context, points int) (model.Tier, error)
+
+	RetrieveBaselines(ctx context.Context) ([]model.Baseline, error)
+	RetrieveBaselinesByTierID(ctx context.Context, tierID string) ([]model.Baseline, error)
+	RetrieveBaselineByID(ctx context.Context, id string) (model.Baseline, error)
+
+	RetrieveAssets(ctx context.Context) ([]model.Asset, error)
+	RetrieveAssetByID(ctx context.Context, id string) (model.Asset, error)
+
+	// RetrieveQuestionsByType returns the questions in display order, each with its predefined answers.
 	RetrieveQuestionsByType(ctx context.Context, questionType model.QuestionType) ([]model.Question, error)
+
+	// An assessment groups the launch, shield and threat of one pass over an asset. It is created
+	// by InitiateLaunch (or InitiateShield when none exists) and kept current by the operations below.
+	RetrieveAssessments(ctx context.Context) ([]model.Assessment, error)
+	RetrieveAssessmentsByAssetID(ctx context.Context, assetID string) ([]model.Assessment, error)
+	RetrieveAssessmentByID(ctx context.Context, id string) (model.Assessment, error)
 
 	SaveLaunchAnswers(ctx context.Context, launchID string, submissions []model.AnswerSubmission, actor string) error
 	SaveThreatAnswers(ctx context.Context, threatID string, submissions []model.AnswerSubmission, actor string) error
 	SaveShieldAnswers(ctx context.Context, shieldID string, submissions []model.AnswerSubmission, actor string) error
+	// The Save...Evidences operations upsert one evidence per submitted question, which must already be answered.
+	SaveLaunchEvidences(ctx context.Context, launchID string, submissions []model.EvidenceSubmission, actor string) error
 	SaveThreatEvidences(ctx context.Context, threatID string, submissions []model.EvidenceSubmission, actor string) error
 	SaveShieldEvidences(ctx context.Context, shieldID string, submissions []model.EvidenceSubmission, actor string) error
 	RetrieveAnswersByLaunchID(ctx context.Context, launchID string) ([]model.UserAnswerDetail, error)
@@ -33,32 +63,31 @@ type IService interface {
 	RetrieveAnswersByThreatID(ctx context.Context, threatID string) ([]model.UserAnswerDetail, error)
 
 	NewLaunch(ctx context.Context, launch model.Launch) error
-	// InitiateLaunch atomically replaces any active launch for the asset, inserts launch, and updates LastLaunchID.
+	// InitiateLaunch atomically replaces any active launch for the asset, inserts launch, creates
+	// its assessment (launch.AssetmentID) and makes it the asset's last assessment. The asset must exist.
 	InitiateLaunch(ctx context.Context, launch model.Launch) error
 	RetrieveLaunches(ctx context.Context) ([]model.Launch, error)
 	RetrieveLaunchesByAssetID(ctx context.Context, assetID string) ([]model.Launch, error)
 	RetrieveLaunchByID(ctx context.Context, id string) (model.Launch, error)
 	UpdateLaunch(ctx context.Context, launch model.Launch) error
-	// ValidateLaunchTier atomically validates the launch and advances its asset to pending-shield.
+	// ValidateLaunchTier atomically validates the launch (the tier must exist) and advances its
+	// assessment and asset to pending-shield. UpdateLaunch also keeps the assessment and asset in step with the launch state.
 	ValidateLaunchTier(ctx context.Context, launchID, tierID, actor string) error
 
 	NewShield(ctx context.Context, shield model.Shield) error
-	// InitiateShield atomically replaces any active shield for the asset, inserts shield, and updates LastShieldID.
+	// InitiateShield atomically replaces any active shield for the asset, inserts shield and attaches
+	// it to its assessment (shield.AssetmentID, created when missing). The asset must exist.
 	InitiateShield(ctx context.Context, shield model.Shield) error
 	RetrieveShields(ctx context.Context) ([]model.Shield, error)
 	RetrieveShieldsByAssetID(ctx context.Context, assetID string) ([]model.Shield, error)
 	RetrieveShieldByID(ctx context.Context, id string) (model.Shield, error)
 	UpdateShield(ctx context.Context, shield model.Shield) error
-	// CompleteShield atomically completes a shield and advances its asset to shielded.
+	// CompleteShield atomically completes a shield and advances its assessment and asset to shielded.
 	CompleteShield(ctx context.Context, shieldID string, score int, actor string) error
 
-	// NewEvidences and UpdateEvidences apply all evidences in a single transaction.
-	NewEvidences(ctx context.Context, evidences []model.Evidence) error
-	RetrieveEvidencesByLaunchID(ctx context.Context, launchID string) ([]model.Evidence, error)
-	RetrieveEvidencesByShieldID(ctx context.Context, shieldID string) ([]model.Evidence, error)
-	RetrieveEvidencesByThreatID(ctx context.Context, threatID string) ([]model.Evidence, error)
-	RetrieveEvidenceByID(ctx context.Context, id string) (model.Evidence, error)
-	UpdateEvidences(ctx context.Context, evidences []model.Evidence) error
+	RetrieveLaunchEvidencesByLaunchID(ctx context.Context, launchID string) ([]model.LaunchEvidence, error)
+	RetrieveShieldEvidencesByShieldID(ctx context.Context, shieldID string) ([]model.ShieldEvidence, error)
+	RetrieveThreatEvidencesByThreatID(ctx context.Context, threatID string) ([]model.ThreatEvidence, error)
 
 	NewActionItem(ctx context.Context, actionItem model.ActionItem) error
 	RetrieveActionItems(ctx context.Context) ([]model.ActionItem, error)
