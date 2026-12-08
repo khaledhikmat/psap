@@ -128,7 +128,7 @@ function App() {
     setStarting(asset.id);
     setNotice(null);
     try {
-      const created = await post<Assessment>("/assessments", { mode: "existing", assetId: asset.id, actor: workerId });
+      const created = await post<Assessment>("/assessments", { assetId: asset.id, actor: workerId });
       setAssessments((rows) => [created, ...rows]);
       setAssessmentId(created.id);
     } catch (error) {
@@ -137,7 +137,7 @@ function App() {
   }
 
   async function createNewAssessment(payload: NewAssessmentPayload) {
-    const created = await post<Assessment>("/assessments", { mode: "new", actor: workerId, asset: payload });
+    const created = await post<Assessment>("/assessments", { actor: workerId, asset: payload });
     setShowNew(false);
     await refresh();
     setAssessmentId(created.id);

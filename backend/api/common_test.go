@@ -289,12 +289,12 @@ func TestAggregateAssessmentWorkflow(t *testing.T) {
 
 	var assessment model.Assessment
 	created := api.expect(http.StatusCreated, http.MethodPost, "/assessments", map[string]any{
-		"mode": "existing", "assetId": "asset-hq-dc", "actor": "worker-owner-1",
+		"assetId": "asset-hq-dc", "actor": "worker-owner-1",
 	})
 	if err := json.Unmarshal(created.Body.Bytes(), &assessment); err != nil {
 		t.Fatal(err)
 	}
-	if assessment.State != model.PendingLaunchAssessmentState || assessment.Mode != model.ExistingAssetAssessmentMode {
+	if assessment.State != model.PendingLaunchAssessmentState {
 		t.Fatalf("created assessment = %+v", assessment)
 	}
 
@@ -393,7 +393,7 @@ func TestAggregateAssessmentWorkflow(t *testing.T) {
 	// Once the asset has a previous completed assessment, a new assessment requires SHIELD.
 	var reassessment model.Assessment
 	created = api.expect(http.StatusCreated, http.MethodPost, "/assessments", map[string]any{
-		"mode": "existing", "assetId": "asset-hq-dc", "actor": "worker-owner-1",
+		"assetId": "asset-hq-dc", "actor": "worker-owner-1",
 	})
 	if err := json.Unmarshal(created.Body.Bytes(), &reassessment); err != nil {
 		t.Fatal(err)
@@ -408,7 +408,7 @@ func TestNewAssessmentSkipsShield(t *testing.T) {
 	api, datasvc := newTestAPI(t)
 	var assessment model.Assessment
 	body := api.expect(http.StatusCreated, http.MethodPost, "/assessments", map[string]any{
-		"mode": "new", "actor": "worker-owner-1",
+		"actor": "worker-owner-1",
 		"asset": map[string]string{"name": "New Secure Room", "campus": "HQ", "businessOwnerId": "worker-owner-1", "businessManagerId": "worker-manager-1"},
 	}).Body.Bytes()
 	if err := json.Unmarshal(body, &assessment); err != nil {

@@ -3,7 +3,6 @@ import type { Answer, Asset, Baseline, Question, UserAnswerDetail } from "./type
 export type Assessment = {
   id: string;
   assetId: string;
-  mode: "new" | "existing";
   requiresShield: boolean;
   tierId?: string;
   calculatedTierId?: string;

@@ -13,17 +13,11 @@ import (
 	"github.com/khaledhikmat/psap/model"
 )
 
-// CreateAssessment creates the asset (mode=new) or obtains the seeded asset (mode=existing),
-// creates the assessment and its launch, and updates the asset to point at the assessment.
+// CreateAssessment creates the assessment and its launch. A new asset is inserted when
+// createAsset is true; otherwise the existing asset is used.
 func (s *sqliteService) CreateAssessment(ctx context.Context, assessment model.Assessment, asset model.Asset, createAsset bool) error {
 	if assessment.ID == "" || assessment.AssetID == "" {
 		return fmt.Errorf("%w: assessment and asset IDs are required", ErrInvalid)
-	}
-	if assessment.Mode != model.NewAssetAssessmentMode && assessment.Mode != model.ExistingAssetAssessmentMode {
-		return fmt.Errorf("%w: mode must be %q or %q", ErrInvalid, model.NewAssetAssessmentMode, model.ExistingAssetAssessmentMode)
-	}
-	if createAsset != (assessment.Mode == model.NewAssetAssessmentMode) {
-		return fmt.Errorf("%w: assessment mode and asset creation disagree", ErrInvalid)
 	}
 	if assessment.CreatedBy == "" {
 		assessment.CreatedBy = "assessment-api"

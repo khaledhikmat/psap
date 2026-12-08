@@ -9,9 +9,8 @@ import (
 )
 
 type createAssessmentRequest struct {
-	Mode    model.AssessmentMode `json:"mode" binding:"required"`
-	AssetID string               `json:"assetId"`
-	Actor   string               `json:"actor"`
+	AssetID string `json:"assetId"`
+	Actor   string `json:"actor"`
 	Asset   *struct {
 		Name              string `json:"name" binding:"required"`
 		Campus            string `json:"campus" binding:"required"`
@@ -39,8 +38,12 @@ func (c *Controller) createAssessment(ctx *gin.Context) {
 		return
 	}
 	actor := actorOr(req.Actor, "assessment-api")
-	createAsset := req.Mode == model.NewAssetAssessmentMode
+	createAsset := req.Asset != nil
 	assetID := req.AssetID
+	if createAsset == (assetID != "") {
+		newError(ctx, http.StatusBadRequest, fmt.Errorf("provide exactly one of assetId or asset"))
+		return
+	}
 	var asset model.Asset
 	if createAsset {
 		if req.Asset == nil {
@@ -57,20 +60,13 @@ func (c *Controller) createAssessment(ctx *gin.Context) {
 			Section: req.Asset.Section, Level: req.Asset.Level, Wing: req.Asset.Wing, Floor: req.Asset.Floor, Space: req.Asset.Space,
 			Priority: req.Asset.Priority, BusinessOwnerID: &req.Asset.BusinessOwnerID, BusinessManagerID: &req.Asset.BusinessManagerID,
 		}
-	} else if req.Mode == model.ExistingAssetAssessmentMode {
-		if assetID == "" {
-			newError(ctx, http.StatusBadRequest, fmt.Errorf("assetId is required for an existing assessment"))
-			return
-		}
+	} else if assetID != "" {
 		if asset, err = c.DataSvc.RetrieveAssetByID(ctx, assetID); err != nil {
 			writeDataError(ctx, err)
 			return
 		}
-	} else {
-		newError(ctx, http.StatusBadRequest, fmt.Errorf("mode must be new or existing"))
-		return
 	}
-	assessment := model.Assessment{ID: assessmentID, AssetID: assetID, Mode: req.Mode, CreatedBy: actor, UpdatedBy: actor}
+	assessment := model.Assessment{ID: assessmentID, AssetID: assetID, CreatedBy: actor, UpdatedBy: actor}
 	if err := c.DataSvc.CreateAssessment(ctx, assessment, asset, createAsset); err != nil {
 		writeDataError(ctx, err)
 		return

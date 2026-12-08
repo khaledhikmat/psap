@@ -50,8 +50,8 @@ type IService interface {
 	RetrieveAssessments(ctx context.Context) ([]model.Assessment, error)
 	RetrieveAssessmentsByAssetID(ctx context.Context, assetID string) ([]model.Assessment, error)
 	RetrieveAssessmentByID(ctx context.Context, id string) (model.Assessment, error)
-	// CreateAssessment atomically creates a new or existing asset assessment. createAsset is true
-	// only for AssessmentMode=new; otherwise asset.ID identifies an already seeded asset.
+	// CreateAssessment atomically creates an assessment and, when createAsset is true, the asset.
+	// Otherwise asset.ID identifies an existing asset.
 	CreateAssessment(ctx context.Context, assessment model.Assessment, asset model.Asset, createAsset bool) error
 	// The Submit...Assessment operations each validate and persist a complete wizard step in one transaction.
 	SubmitAssessmentLaunch(ctx context.Context, assessmentID string, submissions []model.AnswerSubmission, actor string, attested bool) error
