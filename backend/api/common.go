@@ -37,6 +37,21 @@ func writeDataError(ctx *gin.Context, err error) {
 	}
 }
 
+func writeWorkflowError(ctx *gin.Context, err error) {
+	switch {
+	case errors.Is(err, data.ErrInvalid):
+		newError(ctx, http.StatusBadRequest, err)
+	case errors.Is(err, data.ErrInvalidState):
+		newError(ctx, http.StatusConflict, err)
+	case errors.Is(err, data.ErrNotFound):
+		newError(ctx, http.StatusNotFound, err)
+	case errors.Is(err, data.ErrAlreadyExists):
+		newError(ctx, http.StatusConflict, err)
+	default:
+		newError(ctx, http.StatusInternalServerError, err)
+	}
+}
+
 func writeSubmissionError(ctx *gin.Context, err error) {
 	switch {
 	case errors.Is(err, data.ErrInvalid), errors.Is(err, errIncompleteShield):

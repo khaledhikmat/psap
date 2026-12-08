@@ -216,7 +216,7 @@ func seedQuestions() ([]model.Question, []model.Answer) {
 	}
 	// Shield and threat require evidence for every answer; launch is validated by the assessor instead.
 	add(model.LaunchQuestionType, false, seedLaunch)
-	add(model.ShieldQuestionType, true, seedShield)
+	add(model.ShieldQuestionType, false, seedShield)
 	add(model.ThreatQuestionType, true, seedThreat)
 	return questions, predefined
 }

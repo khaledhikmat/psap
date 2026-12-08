@@ -50,6 +50,18 @@ type IService interface {
 	RetrieveAssessments(ctx context.Context) ([]model.Assessment, error)
 	RetrieveAssessmentsByAssetID(ctx context.Context, assetID string) ([]model.Assessment, error)
 	RetrieveAssessmentByID(ctx context.Context, id string) (model.Assessment, error)
+	// CreateAssessment atomically creates a new or existing asset assessment. createAsset is true
+	// only for AssessmentMode=new; otherwise asset.ID identifies an already seeded asset.
+	CreateAssessment(ctx context.Context, assessment model.Assessment, asset model.Asset, createAsset bool) error
+	// The Submit...Assessment operations each validate and persist a complete wizard step in one transaction.
+	SubmitAssessmentLaunch(ctx context.Context, assessmentID string, submissions []model.AnswerSubmission, actor string, attested bool) error
+	ReviewAssessmentLaunch(ctx context.Context, assessmentID string, accepted bool, note, actor string) error
+	SubmitAssessmentThreat(ctx context.Context, assessmentID string, submissions []model.AnswerSubmission, evidences []model.EvidenceSubmission, actor string) error
+	FinalizeAssessmentTier(ctx context.Context, assessmentID, overrideTierID, overrideNote, actor string) error
+	SubmitAssessmentShield(ctx context.Context, assessmentID string, submissions []model.AnswerSubmission, actor string) error
+	SubmitAssessmentBaselines(ctx context.Context, assessmentID string, submissions []model.BaselineSubmission, actor string) error
+	RetrieveThreatByID(ctx context.Context, id string) (model.Threat, error)
+	RetrieveAssessmentBaselines(ctx context.Context, assessmentID string) ([]model.AssessmentBaseline, error)
 
 	SaveLaunchAnswers(ctx context.Context, launchID string, submissions []model.AnswerSubmission, actor string) error
 	SaveThreatAnswers(ctx context.Context, threatID string, submissions []model.AnswerSubmission, actor string) error
@@ -92,6 +104,7 @@ type IService interface {
 	NewActionItem(ctx context.Context, actionItem model.ActionItem) error
 	RetrieveActionItems(ctx context.Context) ([]model.ActionItem, error)
 	RetrieveActionItemsByBaselineID(ctx context.Context, baselineID string) ([]model.ActionItem, error)
+	RetrieveActionItemsByAssessmentID(ctx context.Context, assessmentID string) ([]model.ActionItem, error)
 	RetrieveActionItemByID(ctx context.Context, id string) (model.ActionItem, error)
 	UpdateActionItem(ctx context.Context, actionItem model.ActionItem) error
 }

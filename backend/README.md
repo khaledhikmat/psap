@@ -25,7 +25,14 @@ the change (the demo has no authentication).
 | `GET /tiers`, `GET /tiers/:id` | Seeded tiers with their point ranges |
 | `GET /baselines[?tierId=]`, `GET /baselines/:id` | Seeded baselines |
 | `GET /assets`, `GET /assets/:id` | Seeded assets; the state and `lastAssessmentId` follow the launches and shields |
-| `GET /assessments[?assetId=]`, `GET /assessments/:id` | Assessments, one per pass over an asset (launch, shield, tier, state) |
+| `GET /assessments[?assetId=]`, `GET /assessments/:id`, `GET /assessments/:id/detail` | Assessments and the aggregate launch/threat/shield/baseline view |
+| `POST /assessments` `{mode, assetId?, asset?}` | Create an existing-asset or new-asset assessment. A new asset is inserted in the same transaction. |
+| `POST /assessments/:id/launch` `{answers, attested}` | Atomically validate and submit the complete LAUNCH |
+| `POST /assessments/:id/launch-review` `{accepted, note?}` | Accept the complete LAUNCH or return it to the owner |
+| `POST /assessments/:id/threat` `{answers, evidences}` | Atomically submit every threat answer and required evidence; calculates launch + threat tier score |
+| `POST /assessments/:id/tier` `{tierId?, note?}` | Accept the calculated tier or record a documented override |
+| `POST /assessments/:id/shield` `{answers}` | Complete the SHIELD aggregate for existing assets |
+| `POST /assessments/:id/baseline` `{decisions:[{baselineId, disposition, note?, reference?}]}` | Record every baseline control and create action items for gaps |
 | `GET /questions[?type=launch\|shield\|threat]` | Questions in display order, each with its predefined `answers` |
 | `GET /launches[?assetId=]`, `GET /launches/:id` | List or show launches |
 | `POST /launches` `{assetId}` | Start a launch (cancels the asset's unfinished one) |
@@ -53,9 +60,10 @@ Invalid or incomplete submissions return 400, wrong-state requests 409 and unkno
 - The tier is the seeded tier whose `fromPoint`..`toPoint` range holds the launch points (score x 100, floored).
 - Launch: answers score 1-5 in the order listed. Asset type (0.20), business dependency (0.25), recovery capability (0.20),
   unauthorized access impact (0.25) and backup (0.10) are weighted; room function, regulatory requirement and routine access carry no
-  weight. The score is the weighted sum (1.00-5.00). As seeded, Tier 1 is 4.00+, Tier 2 3.00-3.99, Tier 3 2.00-2.99, Tier 4 below 2.00.
-  Non-Tier is never calculated; the assessor assigns it when validating.
-- Shield: 9 questions scored 1-5, all requiring evidence. The score is the plain sum (9-45).
+  weight.   The LAUNCH score is the weighted sum (1.00-5.00). The assessor then answers four weighted threat questions (also 1.00-5.00):
+    combined tier score = LAUNCH × 0.70 + Threat × 0.30. Threat evidence is required for every answer. As seeded, Tier 1 is 4.00+,
+    Tier 2 3.00-3.99, Tier 3 2.00-2.99, Tier 4 below 2.00. Non-Tier is never calculated; the assessor assigns it explicitly.
+  - Shield: 9 questions scored 1-5 and no longer requiring evidence. New assets skip SHIELD; existing assets submit it before baseline controls.
 
 ## Tests
 

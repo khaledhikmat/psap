@@ -150,14 +150,10 @@ func TestLaunchAndShieldEndpointsUseDataServiceOnly(t *testing.T) {
 	api.expect(http.StatusOK, http.MethodPost, "/shields/"+shield.ID+"/finalize-answers",
 		map[string]any{"answers": answersFor(shieldQuestions, 1), "actor": "worker-manager-1"})
 
-	evidences := make([]model.EvidenceSubmission, 0, len(shieldQuestions))
-	for _, q := range shieldQuestions {
-		evidences = append(evidences, model.EvidenceSubmission{QuestionID: q.ID, Description: "Recorded for test", URL: "https://example.test/evidence"})
-	}
-	api.expect(http.StatusBadRequest, http.MethodPost, "/shields/"+shield.ID+"/finalize-evidences",
-		map[string]any{"evidences": evidences[:2]})
+	// SHIELD evidence is no longer required by the streamlined workflow. Keep the legacy
+	// endpoint compatible: an empty evidence payload may finalize the completed answer set.
 	api.expect(http.StatusOK, http.MethodPost, "/shields/"+shield.ID+"/finalize-evidences",
-		map[string]any{"evidences": evidences, "actor": "worker-manager-1"})
+		map[string]any{"evidences": []model.EvidenceSubmission{}, "actor": "worker-manager-1"})
 	shield, err = datasvc.RetrieveShieldByID(ctx, shield.ID)
 	if err != nil || shield.State != model.CompletedShieldState || shield.Score != 18 {
 		t.Fatalf("shield after finalize = %+v, err = %v", shield, err)
@@ -234,7 +230,7 @@ func TestListQuestionsIncludesAnswers(t *testing.T) {
 	if err := json.Unmarshal(api.expect(http.StatusOK, http.MethodGet, "/questions?type=shield", nil).Body.Bytes(), &questions); err != nil {
 		t.Fatal(err)
 	}
-	if len(questions) != 9 || len(questions[0].Answers) != 5 || !questions[0].EvidenceRequired {
+	if len(questions) != 9 || len(questions[0].Answers) != 5 || questions[0].EvidenceRequired {
 		t.Fatalf("shield questions = %+v", questions)
 	}
 	api.expect(http.StatusBadRequest, http.MethodGet, "/questions?type=nope", nil)
@@ -254,7 +250,7 @@ func TestReferenceAndAssessmentEndpointsAreReadOnly(t *testing.T) {
 		api.expect(http.StatusNotFound, http.MethodGet, path, nil)
 	}
 	// There is no way to create or change reference data.
-	for _, path := range []string{"/assets", "/tiers", "/workers", "/baselines", "/assessments"} {
+	for _, path := range []string{"/assets", "/tiers", "/workers", "/baselines"} {
 		if got := api.do(http.MethodPost, path, map[string]string{}).Code; got != http.StatusNotFound {
 			t.Errorf("POST %s = %d, want 404", path, got)
 		}
@@ -284,5 +280,141 @@ func TestLaunchCreatesAnAssessmentTheAPILists(t *testing.T) {
 	}
 	if asset.LastAssessmentID == nil || *asset.LastAssessmentID != launch.AssetmentID {
 		t.Fatalf("asset = %+v", asset)
+	}
+}
+
+func TestAggregateAssessmentWorkflow(t *testing.T) {
+	ctx := context.Background()
+	api, datasvc := newTestAPI(t)
+
+	var assessment model.Assessment
+	created := api.expect(http.StatusCreated, http.MethodPost, "/assessments", map[string]any{
+		"mode": "existing", "assetId": "asset-hq-dc", "actor": "worker-owner-1",
+	})
+	if err := json.Unmarshal(created.Body.Bytes(), &assessment); err != nil {
+		t.Fatal(err)
+	}
+	if assessment.State != model.PendingLaunchAssessmentState || assessment.Mode != model.ExistingAssetAssessmentMode {
+		t.Fatalf("created assessment = %+v", assessment)
+	}
+
+	launchQuestions, err := datasvc.RetrieveQuestionsByType(ctx, model.LaunchQuestionType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	highLaunch := answersFor(launchQuestions, 4)
+	api.expect(http.StatusBadRequest, http.MethodPost, "/assessments/"+assessment.ID+"/launch", map[string]any{
+		"answers": highLaunch, "actor": "worker-owner-1",
+	}) // attestation required
+	api.expect(http.StatusOK, http.MethodPost, "/assessments/"+assessment.ID+"/launch", map[string]any{
+		"answers": highLaunch, "attested": true, "actor": "worker-owner-1",
+	})
+	api.expect(http.StatusBadRequest, http.MethodPost, "/assessments/"+assessment.ID+"/launch-review", map[string]any{
+		"accepted": false, "actor": "worker-reviewer-1",
+	})
+	api.expect(http.StatusOK, http.MethodPost, "/assessments/"+assessment.ID+"/launch-review", map[string]any{
+		"accepted": false, "note": "Attach the recovery plan reference", "actor": "worker-reviewer-1",
+	})
+	returned, _ := datasvc.RetrieveAssessmentByID(ctx, assessment.ID)
+	if returned.State != model.LaunchChangesRequestedAssessmentState {
+		t.Fatalf("returned state = %s", returned.State)
+	}
+
+	// The owner resubmits the complete aggregate and the assessor then accepts it.
+	api.expect(http.StatusOK, http.MethodPost, "/assessments/"+assessment.ID+"/launch", map[string]any{
+		"answers": highLaunch, "attested": true, "actor": "worker-owner-1",
+	})
+	api.expect(http.StatusOK, http.MethodPost, "/assessments/"+assessment.ID+"/launch-review", map[string]any{
+		"accepted": true, "actor": "worker-reviewer-1",
+	})
+
+	threatQuestions, err := datasvc.RetrieveQuestionsByType(ctx, model.ThreatQuestionType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	threatAnswers := answersFor(threatQuestions, 4)
+	threatEvidence := []model.EvidenceSubmission{}
+	for _, q := range threatQuestions {
+		threatEvidence = append(threatEvidence, model.EvidenceSubmission{QuestionID: q.ID, Description: "verified", URL: "https://example.test/e"})
+	}
+	api.expect(http.StatusBadRequest, http.MethodPost, "/assessments/"+assessment.ID+"/threat", map[string]any{
+		"answers": threatAnswers, "evidences": threatEvidence[:2], "actor": "worker-reviewer-1",
+	})
+	body := api.expect(http.StatusOK, http.MethodPost, "/assessments/"+assessment.ID+"/threat", map[string]any{
+		"answers": threatAnswers, "evidences": threatEvidence, "actor": "worker-reviewer-1",
+	})
+	if err := json.Unmarshal(body.Body.Bytes(), &assessment); err != nil {
+		t.Fatal(err)
+	}
+	if assessment.State != model.PendingTierAssessmentState || assessment.LaunchScore != 5 || assessment.ThreatScore != 5 || assessment.TierScore != 5 || assessment.CalculatedTierID == nil || *assessment.CalculatedTierID != "tier-1" {
+		t.Fatalf("assessment at tier = %+v", assessment)
+	}
+	api.expect(http.StatusOK, http.MethodPost, "/assessments/"+assessment.ID+"/tier", map[string]any{"note": "Documented pilot exception", "actor": "worker-reviewer-1"})
+	atShield, _ := datasvc.RetrieveAssessmentByID(ctx, assessment.ID)
+	if atShield.State != model.PendingShieldAssessmentState || atShield.ShieldID == nil {
+		t.Fatalf("at shield = %+v", atShield)
+	}
+
+	shieldQuestions, err := datasvc.RetrieveQuestionsByType(ctx, model.ShieldQuestionType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.expect(http.StatusOK, http.MethodPost, "/assessments/"+assessment.ID+"/shield", map[string]any{
+		"answers": answersFor(shieldQuestions, 2), "actor": "worker-reviewer-1",
+	})
+	baselines, err := datasvc.RetrieveBaselinesByTierID(ctx, "tier-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decisions := []model.BaselineSubmission{}
+	for i, b := range baselines {
+		d := model.BaselineSubmission{BaselineID: b.ID, Disposition: model.BaselineMet}
+		if i == 0 {
+			d.Disposition = model.BaselineGap
+			d.Note = "Install rated lock"
+		}
+		decisions = append(decisions, d)
+	}
+	api.expect(http.StatusOK, http.MethodPost, "/assessments/"+assessment.ID+"/baseline", map[string]any{
+		"decisions": decisions, "actor": "worker-reviewer-1",
+	})
+
+	completed, _ := datasvc.RetrieveAssessmentByID(ctx, assessment.ID)
+	if completed.State != model.CompletedAssessmentState || completed.CompletedAt == nil || completed.Result == nil {
+		t.Fatalf("completed = %+v", completed)
+	}
+	if decisions, _ := datasvc.RetrieveAssessmentBaselines(ctx, assessment.ID); len(decisions) != len(baselines) {
+		t.Fatalf("baseline decisions = %d", len(decisions))
+	}
+	if items, _ := datasvc.RetrieveActionItemsByAssessmentID(ctx, assessment.ID); len(items) != 1 || items[0].State != model.GapActionItemState {
+		t.Fatalf("action items = %+v", items)
+	}
+
+	var detail assessmentDetail
+	if err := json.Unmarshal(api.expect(http.StatusOK, http.MethodGet, "/assessments/"+assessment.ID+"/detail", nil).Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Threat == nil || len(detail.ThreatAnswers) != 4 || len(detail.ThreatEvidences) != 4 || detail.Shield == nil || len(detail.ActionItems) != 1 {
+		t.Fatalf("detail = %+v", detail)
+	}
+}
+
+func TestNewAssessmentSkipsShield(t *testing.T) {
+	ctx := context.Background()
+	api, datasvc := newTestAPI(t)
+	var assessment model.Assessment
+	body := api.expect(http.StatusCreated, http.MethodPost, "/assessments", map[string]any{
+		"mode": "new", "actor": "worker-owner-1",
+		"asset": map[string]string{"name": "New Secure Room", "campus": "HQ", "businessOwnerId": "worker-owner-1", "businessManagerId": "worker-manager-1"},
+	}).Body.Bytes()
+	if err := json.Unmarshal(body, &assessment); err != nil {
+		t.Fatal(err)
+	}
+	if assessment.AssetID == "" {
+		t.Fatal("new assessment has no asset")
+	}
+	asset, err := datasvc.RetrieveAssetByID(ctx, assessment.AssetID)
+	if err != nil || asset.Name != "New Secure Room" {
+		t.Fatalf("new asset = %+v, err = %v", asset, err)
 	}
 }

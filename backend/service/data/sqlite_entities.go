@@ -297,6 +297,10 @@ func (s *sqliteService) RetrieveActionItemsByBaselineID(ctx context.Context, bas
 	return listRows[model.ActionItem](ctx, s.db, actionItemsTable, "BASELINE_ID = ?", baselineID)
 }
 
+func (s *sqliteService) RetrieveActionItemsByAssessmentID(ctx context.Context, assessmentID string) ([]model.ActionItem, error) {
+	return listRows[model.ActionItem](ctx, s.db, actionItemsTable, "ASSESSMENT_ID = ?", assessmentID)
+}
+
 func (s *sqliteService) RetrieveActionItemByID(ctx context.Context, id string) (model.ActionItem, error) {
 	return getRow[model.ActionItem](ctx, s.db, actionItemsTable, "ID = ?", id)
 }

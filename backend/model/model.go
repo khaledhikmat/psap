@@ -149,6 +149,13 @@ type EvidenceSubmission struct {
 	URL         string `json:"url"`
 }
 
+type BaselineSubmission struct {
+	BaselineID  string              `json:"baselineId"`
+	Disposition BaselineDisposition `json:"disposition"`
+	Note        string              `json:"note"`
+	Reference   string              `json:"reference"`
+}
+
 // UserAnswerDetail is a read model, not a table: one row of LAUNCH_ANSWERS, SHIELD_ANSWERS or
 // THREAT_ANSWERS joined with its predefined answer (text, weight) and its question (weight).
 // A question that allows several answers has one detail per selected answer.
@@ -174,6 +181,8 @@ const (
 	WaitingForAnswersLaunchState      LaunchState = "waiting-4-answers"
 	AnswersSubmittedLaunchState       LaunchState = "answers-submitted"
 	WaitingForTierApprovalLaunchState LaunchState = "waiting-4-tier-approval"
+	ChangesRequestedLaunchState       LaunchState = "changes-requested"
+	AcceptedLaunchState               LaunchState = "accepted"
 	TierValidatedLaunchState          LaunchState = "tier-validated"
 	TimedOutLaunchState               LaunchState = "timedout"
 	CancelledLaunchState              LaunchState = "cancelled" // replaced by a newer launch of the same asset
@@ -184,7 +193,13 @@ type Launch struct {
 	AssetID     string      `json:"assetId" db:"ASSET_ID"`
 	AssetmentID string      `json:"assetmentId" db:"ASSETMENT_ID"`
 	TierID      *string     `json:"tierId,omitempty" db:"TIER_ID"`
+	Score       float64     `json:"score" db:"SCORE"`
 	State       LaunchState `json:"state" db:"STATE"`
+	AttestedBy  string      `json:"attestedBy" db:"ATTESTED_BY"`
+	AttestedAt  *time.Time  `json:"attestedAt,omitempty" db:"ATTESTED_AT"`
+	ReviewedBy  string      `json:"reviewedBy" db:"REVIEWED_BY"`
+	ReviewedAt  *time.Time  `json:"reviewedAt,omitempty" db:"REVIEWED_AT"`
+	ReviewNote  string      `json:"reviewNote" db:"REVIEW_NOTE"`
 	Reminders   int         `json:"reminders" db:"REMINDERS"`
 	Warnings    int         `json:"warnings" db:"WARNINGS"`
 	Escalations int         `json:"escalations" db:"ESCALATIONS"`
@@ -281,6 +296,7 @@ type ThreatState string
 
 const (
 	OpenThreatState      ThreatState = "open"
+	SubmittedThreatState ThreatState = "submitted"
 	MitigatedThreatState ThreatState = "mitigated"
 	AcceptedThreatState  ThreatState = "accepted"
 	ClosedThreatState    ThreatState = "closed"
@@ -336,6 +352,28 @@ const (
 	MetActionItemState ActionItemState = "met"
 )
 
+type BaselineDisposition string
+
+const (
+	BaselineMet       BaselineDisposition = "met"
+	BaselineGap       BaselineDisposition = "gap"
+	BaselineException BaselineDisposition = "exception"
+)
+
+type AssessmentBaseline struct {
+	ID           string              `json:"id" db:"ID"`
+	AssessmentID string              `json:"assessmentId" db:"ASSESSMENT_ID"`
+	BaselineID   string              `json:"baselineId" db:"BASELINE_ID"`
+	Disposition  BaselineDisposition `json:"disposition" db:"DISPOSITION"`
+	Note         string              `json:"note" db:"NOTE"`
+	Reference    string              `json:"reference" db:"REFERENCE"`
+	DecidedBy    string              `json:"decidedBy" db:"DECIDED_BY"`
+	CreatedAt    string              `json:"createdAt" db:"CREATED_AT"`
+	CreatedBy    string              `json:"createdBy" db:"CREATED_BY"`
+	UpdatedBy    string              `json:"updatedBy" db:"UPDATED_BY"`
+	UpdatedAt    string              `json:"updatedAt" db:"UPDATED_AT"`
+}
+
 type ActionItem struct {
 	ID           string          `json:"id" db:"ID"`
 	BaselineID   string          `json:"baselineId" db:"BASELINE_ID"`
@@ -362,28 +400,48 @@ type ActionItemTransaction struct {
 type AssessmentState string
 
 const (
-	PendingLaunchAssessmentState         AssessmentState = "pending-launch"
-	PendingTierValidationAssessmentState AssessmentState = "pending-tier-validation"
-	PendingShieldAssessmentState         AssessmentState = "pending-shield"
-	ShieldedAssessmentState              AssessmentState = "shielded"
-	CancelledAssessmentState             AssessmentState = "cancelled" // its launch was replaced before a tier was validated
+	PendingLaunchAssessmentState          AssessmentState = "pending-launch"
+	PendingLaunchReviewAssessmentState    AssessmentState = "pending-launch-review"
+	PendingTierValidationAssessmentState  AssessmentState = "pending-launch-review" // backwards-compatible alias
+	LaunchChangesRequestedAssessmentState AssessmentState = "launch-changes-requested"
+	PendingThreatAssessmentState          AssessmentState = "pending-threat"
+	PendingTierAssessmentState            AssessmentState = "pending-tier"
+	PendingShieldAssessmentState          AssessmentState = "pending-shield"
+	PendingBaselineAssessmentState        AssessmentState = "pending-baseline"
+	CompletedAssessmentState              AssessmentState = "completed"
+	ShieldedAssessmentState               AssessmentState = "completed" // backwards-compatible alias
+	CancelledAssessmentState              AssessmentState = "cancelled" // replaced before completion
+)
+
+type AssessmentMode string
+
+const (
+	NewAssetAssessmentMode      AssessmentMode = "new"
+	ExistingAssetAssessmentMode AssessmentMode = "existing"
 )
 
 type Assessment struct {
-	ID          string          `json:"id" db:"ID"`
-	AssetID     string          `json:"assetId" db:"ASSET_ID"`
-	TierID      *string         `json:"tierId" db:"TIER_ID"`
-	ThreatID    *string         `json:"threatId,omitempty" db:"THREAT_ID"`
-	LaunchID    *string         `json:"launchId,omitempty" db:"LAUNCH_ID"`
-	ShieldID    *string         `json:"shieldId,omitempty" db:"SHIELD_ID"`
-	State       AssessmentState `json:"state" db:"STATE"`
-	StartedAt   *time.Time      `json:"startedAt,omitempty" db:"STARTED_AT"`
-	CompletedAt *time.Time      `json:"completedAt,omitempty" db:"COMPLETED_AT"`
-	Result      *string         `json:"result,omitempty" db:"RESULT"`
-	CreatedAt   string          `json:"createdAt" db:"CREATED_AT"`
-	CreatedBy   string          `json:"createdBy" db:"CREATED_BY"`
-	UpdatedBy   string          `json:"updatedBy" db:"UPDATED_BY"`
-	UpdatedAt   string          `json:"updatedAt" db:"UPDATED_AT"`
+	ID               string          `json:"id" db:"ID"`
+	AssetID          string          `json:"assetId" db:"ASSET_ID"`
+	Mode             AssessmentMode  `json:"mode" db:"MODE"`
+	TierID           *string         `json:"tierId,omitempty" db:"TIER_ID"`
+	CalculatedTierID *string         `json:"calculatedTierId,omitempty" db:"CALCULATED_TIER_ID"`
+	TierApprovedBy   string          `json:"tierApprovedBy" db:"TIER_APPROVED_BY"`
+	TierOverrideNote string          `json:"tierOverrideNote" db:"TIER_OVERRIDE_NOTE"`
+	ThreatID         *string         `json:"threatId,omitempty" db:"THREAT_ID"`
+	LaunchID         *string         `json:"launchId,omitempty" db:"LAUNCH_ID"`
+	ShieldID         *string         `json:"shieldId,omitempty" db:"SHIELD_ID"`
+	State            AssessmentState `json:"state" db:"STATE"`
+	LaunchScore      float64         `json:"launchScore" db:"LAUNCH_SCORE"`
+	ThreatScore      float64         `json:"threatScore" db:"THREAT_SCORE"`
+	TierScore        float64         `json:"tierScore" db:"TIER_SCORE"`
+	StartedAt        *time.Time      `json:"startedAt,omitempty" db:"STARTED_AT"`
+	CompletedAt      *time.Time      `json:"completedAt,omitempty" db:"COMPLETED_AT"`
+	Result           *string         `json:"result,omitempty" db:"RESULT"`
+	CreatedAt        string          `json:"createdAt" db:"CREATED_AT"`
+	CreatedBy        string          `json:"createdBy" db:"CREATED_BY"`
+	UpdatedBy        string          `json:"updatedBy" db:"UPDATED_BY"`
+	UpdatedAt        string          `json:"updatedAt" db:"UPDATED_AT"`
 }
 
 //******* Asset related models ********

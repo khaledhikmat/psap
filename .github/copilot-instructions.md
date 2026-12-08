@@ -1,67 +1,55 @@
 # PSAP 2.0: project notes for Copilot
 
-Go backend in `backend/` (Gin API + SQLite, no Temporal) and a React demo in `frontend/`; product spec in `prd.md`, design
-mockups in `frontend/mockup/`. Status below was last updated 2026-11-27. Keep this file current when the work moves on.
-`backend-old/` is the previous backend (Temporal workflows, CLI, asset/worker/tier APIs); it is reference only.
+Go backend in `backend/` (Gin API + SQLite, no Temporal) and React demo in `frontend/`; spec in `prd.md`, visual mockups in
+`frontend/mockup/`. Status updated 2026-12-07. `backend-old/` was intentionally deleted.
 
-## Status: reference data and assessments are in the database (uncommitted)
+## Status: streamlined aggregate assessment workflow (uncommitted)
 
-The backend has two services, `service/config` and `service/data`; the API reads seeded reference data and manages launches and
-shields. `backend/model/model.go` and `backend/service/data/type.go` are owned by the user (I edit them on request).
+### Data model and services
+- `backend/model/model.go` is owned by the user. Assessment has `Mode` (`new|existing`), launch/threat/shield IDs, scores,
+  calculated/final tier IDs and a documented tier-override note. Launch stores attestation/review metadata. Baseline decisions
+  use `AssessmentBaseline` (`met|gap|exception`), and gaps create `ActionItem` rows.
+- `UserAnswerDetail` remains a read model, not a table: it joins one of LAUNCH/SHIELD/THREAT_ANSWERS with ANSWERS and QUESTIONS.
+- SQLite tables: WORKERS, TIERS, BASELINES, ASSETS, QUESTIONS, ANSWERS, ASSESSMENTS, LAUNCHES, LAUNCH_ANSWERS,
+  LAUNCH_EVIDENCES, THREATS, THREAT_ANSWERS, THREAT_EVIDENCES, SHIELDS, SHIELD_ANSWERS, SHIELD_EVIDENCES,
+  ASSESSMENT_BASELINES and ACTION_ITEMS.
+- `service/data/workflow.go` implements aggregate, transactional operations:
+  create assessment (+ asset for a new assessment), submit/attest LAUNCH, accept or return LAUNCH, submit Threat + required
+  evidence, calculate/finalize tier, submit SHIELD for existing assets, and submit baseline decisions.
+- Reference data (workers, tiers, baselines, assets, questions) is seeded on empty tables and exposed read-only.
+- `utils/answers/` holds stateless `Validate`, `Score`, `Points`, `Answered`; it returns `data.ErrInvalid` from `service/data/type.go`.
+- Old incremental launch/shield endpoints and their data methods remain for compatibility; the new UI uses the assessment endpoints.
 
-### Where things live
-- `model/model.go`: user's types. Mine: `UserAnswerDetail` (a read model, NOT a table: a join of LAUNCH/SHIELD/THREAT_ANSWERS with
-  ANSWERS and QUESTIONS), `Question.Answers` (`db:"-"`, filled on retrieval) and extra `AssessmentState` constants.
-- `service/data/`: `sqlite.go` (generic table helpers; tables come from the model `db` tags; `time.Time` columns are DATETIME),
-  `sqlite_entities.go` (read-only reference data, questions, answers, launches, shields, action items), `assessment.go` (the
-  transactional operations and assessment/asset bookkeeping), `seed.go` (seeds empty tables), `data_test.go`.
-  Tables: WORKERS, TIERS, BASELINES, ASSETS, QUESTIONS, ANSWERS, ASSESSMENTS, LAUNCHES, LAUNCH_ANSWERS, LAUNCH_EVIDENCES, SHIELDS,
-  SHIELD_ANSWERS, SHIELD_EVIDENCES, THREAT_ANSWERS, THREAT_EVIDENCES, ACTION_ITEMS. Answer rows are one per selected answer
-  (ID `<scopeID>-<answerID>`); evidence is one per question (ID `<scopeID>-<questionID>-evidence`).
-- Workers, tiers, baselines, assets and questions are seeded and read-only (no create/update in `IService` or the API).
-  `InitiateLaunch` creates the assessment (`launch.AssetmentID`, sic) and sets the asset's `LastAssessmentID`/state; `UpdateLaunch`,
-  `ValidateLaunchTier`, `InitiateShield` and `CompleteShield` keep the assessment (pending-launch -> pending-tier-validation ->
-  pending-shield -> shielded, or cancelled) and the asset in step. Launch/shield for an unknown asset is `ErrNotFound`.
-  `Assessment.Result` is never filled.
-- `utils/answers/`: `Validate`, `Score`, `Points` (score in hundredths, floored), `Answered`; it returns `data.ErrInvalid` (defined in `service/data/type.go`). The tier comes from
-  `RetrieveTierByPoints` on the seeded TIERS, not from code.
-- `api/`: read-only `GET` for workers, tiers, baselines, assets, assessments, questions; launches and shields endpoints (see
-  `backend/README.md`). Mutations take an optional `actor` (worker ID); no auth. HTTP persists directly through the data service.
+### Assessment state flow
+`pending-launch` -> `pending-launch-review` -> (`launch-changes-requested` -> resubmit) -> `pending-threat` -> `pending-tier`.
+After tier finalization, mode `new` goes to `pending-baseline`; mode `existing` goes `pending-shield` -> `pending-baseline`.
+Baseline submission completes the assessment and sets the asset to `implemented`. Gaps generate one ActionItem per baseline.
 
-### Scoring model
-- **Launch:** 8 questions, answers score 1-5 (answer `WeightValue`). Weighted (coefficient): asset type 0.20, business dependency
-  0.25, recovery 0.20, unauthorized access impact 0.25, backup 0.10. Room function, regulatory requirement (flag) and routine
-  access carry no weight. Points = floor(score x 100). Seeded tiers: T1 400-500, T2 300-399, T3 200-299, T4 0-199, `non-tier`
-  (-1..-1, assigned by the assessor only). "Not applicable" backup scores 1.
-- **Shield:** 9 questions scored 1-5, all `EvidenceRequired`, coefficient 1; score = plain sum (9-45). Finalizing answers needs all 9;
-  finalizing evidence needs every required question.
-- Threat questions (4, from sample-2) are seeded and `SaveThreat*`/`RetrieveAnswersByThreatID` work; no threat API or screen.
+### Scoring and evidence
+- LAUNCH score: Q3×0.20 + Q5×0.25 + Q6×0.20 + Q7×0.25 + Q8×0.10, as 1.00-5.00.
+- Threat: four 1-5 questions weighted 0.30, 0.30, 0.20, 0.20; every question requires evidence.
+- Tier score: LAUNCH × 0.70 + Threat × 0.30. Points are floored to hundredths and looked up in seeded TIERS.
+- A changed calculated tier requires `TierOverrideNote`; the final actor is `TierApprovedBy`.
+- SHIELD remains a 9-45 plain sum and no longer requires evidence.
+- Launch evidence models/endpoints still exist for compatibility, but the aggregate flow does not collect launch evidence.
 
-### Gotchas
-- Seeding only fills EMPTY tables. After changing `seed.go`, or when the schema changed, delete `backend/psap.db*` (gitignored).
-- No answer history table: the frontend marks answers selected by someone other than the launch's creator as a reviewer revision.
-- The user usually runs their own backend on :8080 against `backend/psap.db`. For tests use `HTTP_PORT=18080 SQLITE_FILE=/tmp/x.db`
-  and `VITE_API_BASE_URL=http://localhost:18080/v1/physec/accesscontrol/psap`; never stop their process.
+### Aggregate API
+- Read: `GET /assessments`, `/:id`, `/:id/detail`; detail contains asset, launch/threat/shield answers, threat evidence, baseline decisions and action items.
+- Mutate: `POST /assessments`, `/:id/launch`, `/:id/launch-review`, `/:id/threat`, `/:id/tier`, `/:id/shield`, `/:id/baseline`.
+  Each endpoint represents a complete UI milestone, not a click/transition. Validation and all writes run in one SQLite transaction.
 
-## Frontend
-- `frontend/` is a shared React app with `/business-owner`, `/business-manager` and `/admin` routes; the actor picker is not auth.
-- Owners submit LAUNCH answers (requesting new assets was removed: assets are seeded and read-only). Managers revise answers while a LAUNCH waits for tier approval
-  (`POST /launches/:id/revise-answers`), validate or override the tier (which starts a SHIELD), and complete SHIELD answers and
-  evidence. The asset detail lists the baselines of the asset's tier. Everything is loaded from the API; asset tier is derived from
-  its newest validated launch. Admins get a read-only searchable view. Both roles can read historic LAUNCHes and SHIELDs.
-- Launches in the `timedout` state show read-only in the manager queue; nothing in the backend sets that state any more (the old
-  Temporal workflow did).
-- Security Assessor and Implementer portals, baselines, compliance/investment and threat screens are not implemented.
-- Verify with `npm --prefix frontend run build`.
+### Frontend
+- `frontend/src/App.tsx` retains owner, manager and admin dashboards but uses assessments as the queue.
+- `AssessmentWizard.tsx` keeps the current milestone in React state and submits one aggregate payload.
+  Launch requires owner attestation; assessor review is accept/return for the whole LAUNCH; threat includes required evidence;
+  tier can be overridden with a note; existing assets answer SHIELD; baseline controls support met/gap/exception and show the result.
+- Owners can start an existing-asset reassessment or create a new asset assessment. New assets are created by `POST /assessments` in the same transaction.
+- The Business Manager role represents the assessor in the demo. Admin is read-only.
 
-## How to verify
-- `cd backend && go build ./... && go vet ./... && go test ./...`.
-- End to end: `SQLITE_FILE=/tmp/psap-test.db go run .` in `backend/` (port 8080), `npm --prefix frontend run dev` (proxies `/api`),
-  then walk owner -> manager -> shield in the browser. Never use the user's `psap.db` for tests; delete the temp DB afterwards.
-
-## Open items / next steps
-1. Confirm: shield score is a plain sum; launch finalize with unanswered questions stays allowed; "Not applicable" backup scores 1.
-2. Decide whether the answer history returns, and how a new asset gets requested now that assets are seed-only.
-3. Timeouts/reminders (`timedout` launches and shields) were done by Temporal workflows and are gone.
-4. Not done: launch-side evidence API, threat API/UI, PRD steps 5-6 (baseline, compliance, action items), assessor/implementer portals.
-5. Nothing is committed. When committing, add the trailer `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`.
+### Verification and gotchas
+- Verify: `cd backend && go build ./... && go vet ./... && go test ./...`; `npm --prefix frontend run build`.
+- Delete `backend/psap.db*` after schema/seed changes. Never use the user's DB for tests.
+- Test on `HTTP_PORT=18080 SQLITE_FILE=/tmp/psap-test.db` and point Vite at that host; never stop the user's backend on :8080.
+- No answer history table. Temporal/timeouts/reminders are gone.
+- Not yet separate: Security Implementer UI, control/action-item implementation tracking, auth, and action-item transactions.
+- When committing, include `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`.

@@ -22,28 +22,31 @@ import (
 // Tables are derived from the models' `db` tags, so the model structs are the single source
 // of truth for the schema. Columns added to a model are added to its table on startup.
 var (
-	workersTable         = newTable[model.Worker]("WORKERS", "ID")
-	tiersTable           = newTable[model.Tier]("TIERS", "ID")
-	baselinesTable       = newTable[model.Baseline]("BASELINES", "ID")
-	assetsTable          = newTable[model.Asset]("ASSETS", "ASSET_ID")
-	questionsTable       = newTable[model.Question]("QUESTIONS", "ID")
-	answersTable         = newTable[model.Answer]("ANSWERS", "ID")
-	assessmentsTable     = newTable[model.Assessment]("ASSESSMENTS", "ID")
-	launchesTable        = newTable[model.Launch]("LAUNCHES", "ID")
-	launchAnswersTable   = newTable[model.LaunchAnswer]("LAUNCH_ANSWERS", "ID")
-	launchEvidencesTable = newTable[model.LaunchEvidence]("LAUNCH_EVIDENCES", "ID")
-	shieldsTable         = newTable[model.Shield]("SHIELDS", "ID")
-	shieldAnswersTable   = newTable[model.ShieldAnswer]("SHIELD_ANSWERS", "ID")
-	shieldEvidencesTable = newTable[model.ShieldEvidence]("SHIELD_EVIDENCES", "ID")
-	threatAnswersTable   = newTable[model.ThreatAnswer]("THREAT_ANSWERS", "ID")
-	threatEvidencesTable = newTable[model.ThreatEvidence]("THREAT_EVIDENCES", "ID")
-	actionItemsTable     = newTable[model.ActionItem]("ACTION_ITEMS", "ID")
+	workersTable             = newTable[model.Worker]("WORKERS", "ID")
+	tiersTable               = newTable[model.Tier]("TIERS", "ID")
+	baselinesTable           = newTable[model.Baseline]("BASELINES", "ID")
+	assetsTable              = newTable[model.Asset]("ASSETS", "ASSET_ID")
+	questionsTable           = newTable[model.Question]("QUESTIONS", "ID")
+	answersTable             = newTable[model.Answer]("ANSWERS", "ID")
+	assessmentsTable         = newTable[model.Assessment]("ASSESSMENTS", "ID")
+	launchesTable            = newTable[model.Launch]("LAUNCHES", "ID")
+	launchAnswersTable       = newTable[model.LaunchAnswer]("LAUNCH_ANSWERS", "ID")
+	launchEvidencesTable     = newTable[model.LaunchEvidence]("LAUNCH_EVIDENCES", "ID")
+	threatsTable             = newTable[model.Threat]("THREATS", "ID")
+	shieldsTable             = newTable[model.Shield]("SHIELDS", "ID")
+	shieldAnswersTable       = newTable[model.ShieldAnswer]("SHIELD_ANSWERS", "ID")
+	shieldEvidencesTable     = newTable[model.ShieldEvidence]("SHIELD_EVIDENCES", "ID")
+	threatAnswersTable       = newTable[model.ThreatAnswer]("THREAT_ANSWERS", "ID")
+	threatEvidencesTable     = newTable[model.ThreatEvidence]("THREAT_EVIDENCES", "ID")
+	assessmentBaselinesTable = newTable[model.AssessmentBaseline]("ASSESSMENT_BASELINES", "ID")
+	actionItemsTable         = newTable[model.ActionItem]("ACTION_ITEMS", "ID")
 
 	allTables = []table{
 		workersTable, tiersTable, baselinesTable, assetsTable, questionsTable, answersTable, assessmentsTable,
 		launchesTable, launchAnswersTable, launchEvidencesTable,
+		threatsTable, threatAnswersTable, threatEvidencesTable,
 		shieldsTable, shieldAnswersTable, shieldEvidencesTable,
-		threatAnswersTable, threatEvidencesTable, actionItemsTable,
+		assessmentBaselinesTable, actionItemsTable,
 	}
 )
 
@@ -60,7 +63,10 @@ var schemaExtras = []string{
 	`CREATE UNIQUE INDEX IF NOT EXISTS SHIELD_EVIDENCES_UNIQUE_IDX ON SHIELD_EVIDENCES (SHIELD_ID, QUESTION_ID)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS THREAT_EVIDENCES_UNIQUE_IDX ON THREAT_EVIDENCES (THREAT_ID, QUESTION_ID)`,
 	`CREATE INDEX IF NOT EXISTS LAUNCHES_ASSET_IDX ON LAUNCHES (ASSET_ID)`,
+	`CREATE INDEX IF NOT EXISTS THREATS_ASSET_IDX ON THREATS (ASSET_ID)`,
 	`CREATE INDEX IF NOT EXISTS SHIELDS_ASSET_IDX ON SHIELDS (ASSET_ID)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS ASSESSMENT_BASELINES_UNIQUE_IDX ON ASSESSMENT_BASELINES (ASSESSMENT_ID, BASELINE_ID)`,
+	`CREATE INDEX IF NOT EXISTS ASSESSMENT_BASELINES_BASELINE_IDX ON ASSESSMENT_BASELINES (BASELINE_ID)`,
 	`CREATE INDEX IF NOT EXISTS ACTION_ITEMS_BASELINE_IDX ON ACTION_ITEMS (BASELINE_ID)`,
 }
 
