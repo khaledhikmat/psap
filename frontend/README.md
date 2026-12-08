@@ -17,7 +17,7 @@ The streamlined flow is:
 4. The manager answers the Threat questions and submits each answer with required evidence. The system calculates
    `LAUNCH × 0.70 + Threat × 0.30` and suggests a tier.
 5. The manager accepts or overrides the tier; overrides require a reason.
-6. New assets proceed directly to baseline controls. Existing assets complete SHIELD first (without evidence).
+6. If the asset has no previous assessment, it proceeds directly to baseline controls. If it has a different previous assessment, it completes SHIELD first (without evidence).
 7. The manager marks every baseline control met, gap or exception. Gaps create action items; exceptions need a note or reference.
 8. The result shows the tier, baseline decisions and action-item count.
 

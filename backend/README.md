@@ -63,7 +63,7 @@ Invalid or incomplete submissions return 400, wrong-state requests 409 and unkno
   weight.   The LAUNCH score is the weighted sum (1.00-5.00). The assessor then answers four weighted threat questions (also 1.00-5.00):
     combined tier score = LAUNCH × 0.70 + Threat × 0.30. Threat evidence is required for every answer. As seeded, Tier 1 is 4.00+,
     Tier 2 3.00-3.99, Tier 3 2.00-2.99, Tier 4 below 2.00. Non-Tier is never calculated; the assessor assigns it explicitly.
-  - Shield: 9 questions scored 1-5 and no longer requiring evidence. New assets skip SHIELD; existing assets submit it before baseline controls.
+  - Shield: 9 questions scored 1-5 and no longer requiring evidence. An asset's first assessment skips SHIELD. A later assessment requires SHIELD when the asset's previous `LastAssessmentID` differs from the current assessment ID.
 
 ## Tests
 

@@ -35,6 +35,7 @@ func (s *sqliteService) CreateAssessment(ctx context.Context, assessment model.A
 
 	return s.withTx(ctx, func(tx *sqlx.Tx) error {
 		if createAsset {
+			assessment.RequiresShield = false
 			asset.ID = assessment.AssetID
 			asset.State = model.PendingLaunchAssetState
 			asset.CreatedBy = assessment.CreatedBy
@@ -48,6 +49,9 @@ func (s *sqliteService) CreateAssessment(ctx context.Context, assessment model.A
 			if err != nil {
 				return err
 			}
+			// SHIELD depends on whether this asset has a different previous assessment, not on
+			// whether this assessment was requested through the "new" or "existing" mode.
+			assessment.RequiresShield = stored.LastAssessmentID != nil && *stored.LastAssessmentID != assessment.ID
 			if stored.LastAssessmentID != nil {
 				current, currentErr := getRow[model.Assessment](ctx, tx, assessmentsTable, "ID = ?", *stored.LastAssessmentID)
 				if currentErr == nil && current.State != model.CompletedAssessmentState && current.State != model.CancelledAssessmentState {
@@ -277,7 +281,7 @@ func (s *sqliteService) FinalizeAssessmentTier(ctx context.Context, assessmentID
 				return err
 			}
 		}
-		if assessment.Mode == model.NewAssetAssessmentMode {
+		if !assessment.RequiresShield {
 			assessment.State = model.PendingBaselineAssessmentState
 		} else {
 			shieldID := assessment.ID + "-shield"
@@ -294,7 +298,7 @@ func (s *sqliteService) FinalizeAssessmentTier(ctx context.Context, assessmentID
 			return err
 		}
 		assetState := model.PendingSecurityAssessmentAssetState
-		if assessment.Mode == model.ExistingAssetAssessmentMode {
+		if assessment.RequiresShield {
 			assetState = model.PendingShieldAssetState
 		}
 		return setAssetState(ctx, tx, assessment, assetState, actor)
@@ -308,7 +312,7 @@ func (s *sqliteService) SubmitAssessmentShield(ctx context.Context, assessmentID
 		if err != nil {
 			return err
 		}
-		if assessment.Mode != model.ExistingAssetAssessmentMode || assessment.State != model.PendingShieldAssessmentState || assessment.ShieldID == nil {
+		if !assessment.RequiresShield || assessment.State != model.PendingShieldAssessmentState || assessment.ShieldID == nil {
 			return fmt.Errorf("%w: assessment is not waiting for shield questions", ErrInvalidState)
 		}
 		questions, err := retrieveQuestionsByType(ctx, tx, model.ShieldQuestionType)

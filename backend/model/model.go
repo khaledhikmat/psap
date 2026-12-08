@@ -424,6 +424,7 @@ type Assessment struct {
 	ID               string          `json:"id" db:"ID"`
 	AssetID          string          `json:"assetId" db:"ASSET_ID"`
 	Mode             AssessmentMode  `json:"mode" db:"MODE"`
+	RequiresShield   bool            `json:"requiresShield" db:"REQUIRES_SHIELD"`
 	TierID           *string         `json:"tierId,omitempty" db:"TIER_ID"`
 	CalculatedTierID *string         `json:"calculatedTierId,omitempty" db:"CALCULATED_TIER_ID"`
 	TierApprovedBy   string          `json:"tierApprovedBy" db:"TIER_APPROVED_BY"`

@@ -4,6 +4,7 @@ export type Assessment = {
   id: string;
   assetId: string;
   mode: "new" | "existing";
+  requiresShield: boolean;
   tierId?: string;
   calculatedTierId?: string;
   tierApprovedBy?: string;

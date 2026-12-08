@@ -350,18 +350,10 @@ func TestAggregateAssessmentWorkflow(t *testing.T) {
 		t.Fatalf("assessment at tier = %+v", assessment)
 	}
 	api.expect(http.StatusOK, http.MethodPost, "/assessments/"+assessment.ID+"/tier", map[string]any{"note": "Documented pilot exception", "actor": "worker-reviewer-1"})
-	atShield, _ := datasvc.RetrieveAssessmentByID(ctx, assessment.ID)
-	if atShield.State != model.PendingShieldAssessmentState || atShield.ShieldID == nil {
-		t.Fatalf("at shield = %+v", atShield)
+	atBaseline, _ := datasvc.RetrieveAssessmentByID(ctx, assessment.ID)
+	if atBaseline.State != model.PendingBaselineAssessmentState || atBaseline.ShieldID != nil || atBaseline.RequiresShield {
+		t.Fatalf("first assessment should skip shield: %+v", atBaseline)
 	}
-
-	shieldQuestions, err := datasvc.RetrieveQuestionsByType(ctx, model.ShieldQuestionType)
-	if err != nil {
-		t.Fatal(err)
-	}
-	api.expect(http.StatusOK, http.MethodPost, "/assessments/"+assessment.ID+"/shield", map[string]any{
-		"answers": answersFor(shieldQuestions, 2), "actor": "worker-reviewer-1",
-	})
 	baselines, err := datasvc.RetrieveBaselinesByTierID(ctx, "tier-1")
 	if err != nil {
 		t.Fatal(err)
@@ -394,8 +386,20 @@ func TestAggregateAssessmentWorkflow(t *testing.T) {
 	if err := json.Unmarshal(api.expect(http.StatusOK, http.MethodGet, "/assessments/"+assessment.ID+"/detail", nil).Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
 	}
-	if detail.Threat == nil || len(detail.ThreatAnswers) != 4 || len(detail.ThreatEvidences) != 4 || detail.Shield == nil || len(detail.ActionItems) != 1 {
+	if detail.Threat == nil || len(detail.ThreatAnswers) != 4 || len(detail.ThreatEvidences) != 4 || detail.Shield != nil || len(detail.ActionItems) != 1 {
 		t.Fatalf("detail = %+v", detail)
+	}
+
+	// Once the asset has a previous completed assessment, a new assessment requires SHIELD.
+	var reassessment model.Assessment
+	created = api.expect(http.StatusCreated, http.MethodPost, "/assessments", map[string]any{
+		"mode": "existing", "assetId": "asset-hq-dc", "actor": "worker-owner-1",
+	})
+	if err := json.Unmarshal(created.Body.Bytes(), &reassessment); err != nil {
+		t.Fatal(err)
+	}
+	if !reassessment.RequiresShield {
+		t.Fatal("second assessment for the asset must require SHIELD")
 	}
 }
 
