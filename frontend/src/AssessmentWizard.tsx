@@ -49,6 +49,7 @@ export function AssessmentWizard({ assessmentId, role, actorId, tiers, onBack }:
   const [selected, setSelected] = useState<Record<string, string[]>>({});
   const [questionIndex, setQuestionIndex] = useState(0);
   const [attested, setAttested] = useState(false);
+  const [attestationPage, setAttestationPage] = useState(false);
   const [evidence, setEvidence] = useState<Record<string, { description: string; url: string }>>({});
   const [decision, setDecision] = useState<Record<string, { disposition: "met" | "gap" | "exception"; note: string; reference: string }>>({});
   const [accepted, setAccepted] = useState(true);
@@ -90,6 +91,7 @@ export function AssessmentWizard({ assessmentId, role, actorId, tiers, onBack }:
       } else setBaselines([]);
       setQuestionIndex(0);
       setAttested(false);
+      setAttestationPage(false);
       setAccepted(true);
       setReviewNote("");
       setTierId(next.assessment.calculatedTierId ?? "");
@@ -107,6 +109,14 @@ export function AssessmentWizard({ assessmentId, role, actorId, tiers, onBack }:
   const question = questions[questionIndex];
   const answered = (id: string) => (selected[id] ?? []).length > 0;
   const unanswered = questions.filter((q) => !answered(q.id)).length;
+  const missingEvidence = questions.filter((q) =>
+    q.evidenceRequired &&
+    !evidence[q.id]?.description.trim() &&
+    !evidence[q.id]?.url.trim(),
+  ).length;
+  const isComplete = (q: Question) =>
+    answered(q.id) &&
+    (!q.evidenceRequired || Boolean(evidence[q.id]?.description.trim() || evidence[q.id]?.url.trim()));
   const tier = tiers.find((item) => item.id === (detail?.assessment.tierId ?? detail?.assessment.calculatedTierId));
 
   function choose(question: Question, answerId: string) {
@@ -147,12 +157,31 @@ export function AssessmentWizard({ assessmentId, role, actorId, tiers, onBack }:
     const managerEditable = type === "threat" && role === "manager" && state === "pending-threat";
     const shieldEditable = type === "shield" && role === "manager" && state === "pending-shield";
     const editable = ownerEditable || managerEditable || shieldEditable;
-    const complete = unanswered === 0 && (type !== "threat" || questions.every((q) => !q.evidenceRequired || evidence[q.id]?.description.trim() || evidence[q.id]?.url.trim()));
+    const complete = unanswered === 0 && (type !== "threat" || missingEvidence === 0);
+    if (type === "launch" && ownerEditable && attestationPage) {
+      return <section className="panel attestation-page">
+        <div className="eyebrow">FINAL REVIEW</div>
+        <h2>Review and attest your LAUNCH</h2>
+        <p className="muted">Review every answer below. Use Back to answers to make changes before you attest and submit to the assessor.</p>
+        <div className="attestation-summary">
+          {questions.map((q, index) => <div className="attestation-row" key={q.id}>
+            <span className="attestation-number">{String(index + 1).padStart(2, "0")}</span>
+            <div><strong>{q.title}</strong><p>{(selected[q.id] ?? []).map((id) => answerLabel(q, id)).join("; ") || "No answer"}</p></div>
+            <span className={`state-pill ${answered(q.id) ? "met" : "gap"}`}>{answered(q.id) ? "Answered" : "Missing"}</span>
+          </div>)}
+        </div>
+        <label className="attestation-check"><input type="checkbox" checked={attested} onChange={(e) => setAttested(e.target.checked)} /><span><strong>Attestation</strong>I attest that these LAUNCH answers are accurate and complete to the best of my knowledge.</span></label>
+        <div className="attestation-actions">
+          <button className="button button-secondary" onClick={() => { setAttestationPage(false); setQuestionIndex(questions.length - 1); }}>← Back to answers</button>
+          <button className="button button-primary" disabled={saving || !complete || !attested} onClick={() => void submit("launch", { answers: submissions(), attested, actor: actorId }, "LAUNCH submitted for assessor review.")}>Attest and submit LAUNCH</button>
+        </div>
+      </section>;
+    }
     return <>
       <div className="launch-layout">
         <aside className="step-panel">
           <div className="step-panel-title">{type.toUpperCase()} CATEGORIES</div>
-          <div className="step-list">{questions.map((q, index) => <button key={q.id} className={`step-button ${index === questionIndex ? "step-current" : ""} ${answered(q.id) ? "step-complete" : ""}`} onClick={() => setQuestionIndex(index)}><span className="step-number">{answered(q.id) ? "✓" : String(index + 1).padStart(2, "0")}</span><span className="step-label">{q.title}</span><span className="step-status">{answered(q.id) ? "Done" : "Open"}</span></button>)}</div>
+          <div className="step-list">{questions.map((q, index) => <button key={q.id} className={`step-button ${index === questionIndex ? "step-current" : ""} ${isComplete(q) ? "step-complete" : ""}`} onClick={() => { setQuestionIndex(index); setAttestationPage(false); }}><span className="step-number">{isComplete(q) ? "✓" : String(index + 1).padStart(2, "0")}</span><span className="step-label">{q.title}</span><span className="step-status">{!answered(q.id) ? "Answer" : q.evidenceRequired && !isComplete(q) ? "Evidence" : "Done"}</span></button>)}{type === "launch" && ownerEditable && <button className={`step-button ${attestationPage ? "step-current" : ""}`} onClick={() => unanswered === 0 && setAttestationPage(true)} disabled={unanswered > 0}><span className="step-number">✓</span><span className="step-label">Review & attest</span><span className="step-status">Submit</span></button>}</div>
         </aside>
         <section className="question-panel">
           <div className="question-topline"><span className="eyebrow">CATEGORY {questionIndex + 1} OF {questions.length}</span><span className="optional-label">{editable ? "In progress" : "Read only"}</span></div>
@@ -167,18 +196,15 @@ export function AssessmentWizard({ assessmentId, role, actorId, tiers, onBack }:
               </label>;
             })}</div>
           </fieldset>
-          {type === "threat" && question.evidenceRequired && <div className="evidence-editor">
-            <strong>Evidence · Required</strong>
-            <label>Description or source note<input className="form-input" disabled={!editable} value={evidence[question.id]?.description ?? ""} onChange={(e) => setEvidence((current) => ({ ...current, [question.id]: { description: e.target.value, url: current[question.id]?.url ?? "" } }))} /></label>
-            <label>Evidence URL<input className="form-input" type="url" disabled={!editable} value={evidence[question.id]?.url ?? ""} onChange={(e) => setEvidence((current) => ({ ...current, [question.id]: { description: current[question.id]?.description ?? "", url: e.target.value } }))} /></label>
+          {type === "threat" && question.evidenceRequired && <div className={`evidence-editor ${!isComplete(question) ? "evidence-missing" : ""}`}>
+            <div className="evidence-title"><strong>Evidence required</strong><span>{isComplete(question) ? "✓ Recorded" : "Action needed"}</span></div>
+            <p>Enter a description, reference, or URL before you can continue. A blank answer will block submission.</p>
+            <label>Description or source note <span className="required-label">Required unless a URL is provided</span><input className="form-input" disabled={!editable} placeholder="For example: incident report IR-104, CAP report dated May 2" value={evidence[question.id]?.description ?? ""} onChange={(e) => setEvidence((current) => ({ ...current, [question.id]: { description: e.target.value, url: current[question.id]?.url ?? "" } }))} /></label>
+            <label>Evidence URL <span className="required-label">Optional when a description is provided</span><input className="form-input" type="url" disabled={!editable} placeholder="https://…" value={evidence[question.id]?.url ?? ""} onChange={(e) => setEvidence((current) => ({ ...current, [question.id]: { description: current[question.id]?.description ?? "", url: e.target.value } }))} /></label>
           </div>}
-          <div className="question-nav"><button className="button button-secondary" disabled={questionIndex === 0} onClick={() => setQuestionIndex((x) => Math.max(0, x - 1))}>← Previous</button><span className="muted">{unanswered} unanswered</span><button className="button button-secondary" disabled={questionIndex === questions.length - 1} onClick={() => setQuestionIndex((x) => Math.min(questions.length - 1, x + 1))}>Next →</button></div>
-          {type === "launch" && ownerEditable && questionIndex === questions.length - 1 && <div className="submit-card">
-            <label className="checkbox-row"><input type="checkbox" checked={attested} onChange={(e) => setAttested(e.target.checked)} /><span>I attest that these LAUNCH answers are accurate and complete to the best of my knowledge.</span></label>
-            <button className="button button-primary" disabled={saving || !complete || !attested} onClick={() => void submit("launch", { answers: submissions(), attested, actor: actorId }, "LAUNCH submitted for assessor review.")}>Submit LAUNCH</button>
-          </div>}
-          {type === "threat" && managerEditable && questionIndex === questions.length - 1 && <div className="submit-card"><button className="button button-primary" disabled={saving || !complete} onClick={() => void submit("threat", { answers: submissions(), evidences: questions.map((q) => ({ questionId: q.id, description: evidence[q.id]?.description ?? "", url: evidence[q.id]?.url ?? "" })), actor: actorId }, "Threat answers and evidence submitted.")}>Calculate tier</button></div>}
-          {type === "shield" && shieldEditable && questionIndex === questions.length - 1 && <div className="submit-card"><button className="button button-primary" disabled={saving || !complete} onClick={() => void submit("shield", { answers: submissions(), actor: actorId }, "SHIELD submitted. Baseline controls are ready.")}>Continue to baseline</button></div>}
+          <div className="question-nav"><button className="button button-secondary" disabled={questionIndex === 0} onClick={() => setQuestionIndex((x) => Math.max(0, x - 1))}>← Previous</button><span className="question-progress">{type === "threat" ? `${unanswered} answers and ${missingEvidence} evidence items remaining` : `${unanswered} questions unanswered`}</span><button className="button button-secondary" disabled={(type === "launch" && questionIndex === questions.length - 1 && unanswered > 0) || (type !== "launch" && questionIndex === questions.length - 1)} onClick={() => type === "launch" && questionIndex === questions.length - 1 ? setAttestationPage(true) : setQuestionIndex((x) => Math.min(questions.length - 1, x + 1))}>{type === "launch" && questionIndex === questions.length - 1 ? "Review & attest →" : "Next →"}</button></div>
+          {type === "threat" && managerEditable && questionIndex === questions.length - 1 && <div className="submit-card"><div className={`submission-readiness ${complete ? "ready" : "not-ready"}`}><strong>{complete ? "Ready to calculate tier" : `${unanswered} answers and ${missingEvidence} evidence items remaining`}</strong><span>{complete ? "All required threat evidence has been recorded." : "Complete every answer and enter a description or URL for each evidence item."}</span></div><button className="button button-primary" disabled={saving || !complete} onClick={() => void submit("threat", { answers: submissions(), evidences: questions.map((q) => ({ questionId: q.id, description: evidence[q.id]?.description ?? "", url: evidence[q.id]?.url ?? "" })), actor: actorId }, "Threat answers and evidence submitted.")}>Calculate tier</button></div>}
+          {type === "shield" && shieldEditable && questionIndex === questions.length - 1 && <div className="submit-card"><div className="submission-readiness"><strong>{complete ? "All SHIELD answers recorded" : `${unanswered} questions remaining`}</strong><span>Evidence is not required for SHIELD.</span></div><button className="button button-primary" disabled={saving || !complete} onClick={() => void submit("shield", { answers: submissions(), actor: actorId }, "SHIELD submitted. Baseline controls are ready.")}>Continue to baseline</button></div>}
         </section>
       </div>
     </>;
